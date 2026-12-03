@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+:root {
+  --bg0: #0b1220;
+  --bg1: #122033;
+  --asphalt: #1e293b;
+  --kerb: #e11d48;
+  --paper: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --line: rgba(148, 163, 184, 0.25);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, #1d4ed822, transparent 55%),
+    radial-gradient(900px 500px at 90% 0%, #0ea5e920, transparent 50%),
+    linear-gradient(180deg, var(--bg0), var(--bg1) 45%, #0a1628);
+  color: var(--paper);
+  font-family: var(--font-body), "Barlow", system-ui, sans-serif;
+}
+
+h1,
+h2,
+.display {
+  font-family: var(--font-display), "Barlow Condensed", sans-serif;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+a {
+  color: var(--accent);
+}
+
+.shell {
+  width: min(960px, calc(100% - 1.5rem));
+  margin: 0 auto;
+  padding: 1.25rem 0 3rem;
+}
+
+.brand {
+  font-size: clamp(2.4rem, 8vw, 4.2rem);
+  line-height: 0.95;
+  margin: 0;
+  background: linear-gradient(90deg, #f8fafc, #38bdf8 55%, #f97316);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tagline {
+  color: var(--muted);
+  margin: 0.4rem 0 1.2rem;
+  max-width: 36rem;
+  font-size: 1.05rem;
+}
+
+.panel {
+  border: 1px solid var(--line);
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(8px);
+  padding: 1rem;
+}
+
+.race-canvas {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #2d5a2a;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: #0f172a;
+  color: var(--paper);
+  font-family: var(--font-display), sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.65rem 1rem;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: #1e293b;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: linear-gradient(90deg, #0284c7, #0ea5e9);
+  border-color: transparent;
+  color: #04101c;
+  font-weight: 700;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(90deg, #0369a1, #38bdf8);
+}
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.65rem;
+}
+
+.team-card {
+  border: 1px solid var(--line);
+  background: #0b1526;
+  padding: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.team-card.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.swatch {
+  height: 10px;
+  margin-bottom: 0.45rem;
+}
+
+.hud-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0.75rem 0;
+}
+
+.mobile-controls {
+  display: none;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.mobile-controls .btn {
+  min-height: 48px;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 720px) {
+  .mobile-controls {
+    display: grid;
+  }
+}
+
+.podium {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.err {
+  color: #fda4af;
+  margin: 0.5rem 0;
+}
+
+.ok {
+  color: #86efac;
+}
