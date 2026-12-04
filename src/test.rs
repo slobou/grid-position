@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::*;
-use soroban_sdk::{testutils::Address as _, Address, Env, Vec};
+use soroban_sdk::{testutils::Address as _, Address, Env};
 
 fn setup() -> (Env, Address, GridPositionClient<'static>) {
     let env = Env::default();
@@ -11,159 +11,120 @@ fn setup() -> (Env, Address, GridPositionClient<'static>) {
     (env, player, client)
 }
 
-fn racing_line(env: &Env, reaction_ms: u32, ticks: u32) -> Vec<u32> {
-    let mut v = Vec::new(env);
-    v.push_back(reaction_ms);
-    for t in 0..ticks {
-        let zone = t % 80;
-        let throttle = if zone > 58 { 0 } else { 2 };
-        let steer = if zone < 8 { 0 } else if zone > 70 { 2 } else { 1 };
-        v.push_back(pack_input(steer, throttle));
-    }
-    v
-}
-
-fn full_throttle(env: &Env, reaction_ms: u32, ticks: u32) -> Vec<u32> {
-    let mut v = Vec::new(env);
-    v.push_back(reaction_ms);
-    for _ in 0..ticks {
-        v.push_back(pack_input(1, 2));
-    }
-    v
-}
-
 #[test]
 fn start_race_stores_seed_and_team() {
     let (env, player, client) = setup();
-    let race = client.start_race(&player, &2);
-    assert_eq!(race.team, 2);
+    let race = client.start_race(&player, &3);
+    assert_eq!(race.team, 3);
     assert!(race.seed > 0);
     assert_eq!(race.status, RaceStatus::Active);
     assert_eq!(race.started_ledger, env.ledger().sequence());
 }
 
 #[test]
-fn abandon_race_frees_slot_for_new_start() {
+fn bad_team_rejected() {
+    let (_env, player, client) = setup();
+    let err = client.try_start_race(&player, &TEAM_COUNT).err().unwrap();
+    assert_eq!(err, Ok(Error::BadTeam));
+}
+
+#[test]
+fn cannot_start_twice_while_active() {
     let (_env, player, client) = setup();
     client.start_race(&player, &0);
-    let left = client.abandon_race(&player);
-    assert_eq!(left.status, RaceStatus::Abandoned);
-    let again = client.start_race(&player, &3);
-    assert_eq!(again.status, RaceStatus::Active);
+    let err = client.try_start_race(&player, &1).err().unwrap();
+    assert_eq!(err, Ok(Error::AlreadyRacing));
 }
 
 #[test]
-fn short_eleven_second_style_run_rejected() {
-    let (env, player, client) = setup();
+fn abandon_frees_slot() {
+    let (_env, player, client) = setup();
     client.start_race(&player, &0);
-    // ~11s at 20Hz ≈ 220 ticks — old broken finish length
-    let v = full_throttle(&env, 200, 220);
-    let err = client.try_submit_race(&player, &v).err().unwrap();
-    assert_eq!(err, Ok(Error::ImpossiblePace));
-}
-
-#[test]
-fn incomplete_laps_rejected_even_with_many_ticks() {
-    let (env, player, client) = setup();
-    client.start_race(&player, &1);
-    // Coast the whole time — won't complete 2 checkpointed laps
-    let mut v = Vec::new(&env);
-    v.push_back(200u32);
-    for _ in 0..1200 {
-        v.push_back(pack_input(1, 1));
-    }
-    let err = client.try_submit_race(&player, &v).err().unwrap();
-    assert_eq!(err, Ok(Error::ImpossiblePace));
-}
-
-#[test]
-fn valid_race_needs_min_ticks_and_laps() {
-    let (env, player, client) = setup();
-    client.start_race(&player, &2);
-    // Long enough proper drive to finish 2 laps via sectors
-    let v = racing_line(&env, 220, 2800);
-    let result = client.submit_race(&player, &v);
-    assert_eq!(result.status, RaceStatus::Finished);
-    assert!(result.ticks >= MIN_RACE_TICKS);
-    assert!(result.place >= 1 && result.place <= GRID_SIZE);
-    assert_eq!(result.points, POINTS[(result.place - 1) as usize]);
-}
-
-#[test]
-fn min_lap_time_blocks_line_hopping() {
-    // Directly unit-test replay: even flat-out cannot finish under MIN_RACE_TICKS
-    let (env, _p, _c) = setup();
-    let v = full_throttle(&env, 200, MIN_RACE_TICKS - 1);
-    let out = replay(99, &v, false).unwrap();
-    assert!(out.laps < LAPS || out.ticks < MIN_RACE_TICKS);
+    assert_eq!(client.abandon_race(&player).status, RaceStatus::Abandoned);
+    let again = client.start_race(&player, &2);
+    assert_eq!(again.status, RaceStatus::Active);
 }
 
 #[test]
 fn impossible_reaction_rejected() {
-    let (env, player, client) = setup();
+    let (_env, player, client) = setup();
     client.start_race(&player, &1);
-    let v = full_throttle(&env, 50, 50);
-    let err = client.try_submit_race(&player, &v).err().unwrap();
+    let err = client.try_submit_reaction(&player, &50u32).err().unwrap();
     assert_eq!(err, Ok(Error::ImpossibleReaction));
 }
 
 #[test]
-fn same_seed_and_inputs_are_deterministic() {
-    let (env, player, client) = setup();
-    let race = client.start_race(&player, &0);
-    let v = racing_line(&env, 180, 600);
-    let a = replay(race.seed, &v, false).unwrap();
-    let b = replay(race.seed, &v, false).unwrap();
-    assert_eq!(a.place, b.place);
-    assert_eq!(a.ticks, b.ticks);
-    assert_eq!(a.progress, b.progress);
-    assert_eq!(a.laps, b.laps);
-}
-
-#[test]
-fn coast_slows_vs_throttle() {
-    let (env, _, _) = setup();
-    let mut coast = Vec::new(&env);
-    coast.push_back(200u32);
-    for _ in 0..100 {
-        coast.push_back(pack_input(1, 1));
-    }
-    let mut thr = Vec::new(&env);
-    thr.push_back(200u32);
-    for _ in 0..100 {
-        thr.push_back(pack_input(1, 2));
-    }
-    let a = replay(7, &coast, false).unwrap();
-    let b = replay(7, &thr, false).unwrap();
-    assert!(b.progress > a.progress);
-}
-
-#[test]
-fn finished_race_does_not_block_new_start() {
-    let (env, player, client) = setup();
+fn bad_reaction_too_slow_rejected() {
+    let (_env, player, client) = setup();
     client.start_race(&player, &1);
-    let v = racing_line(&env, 220, 2800);
-    client.submit_race(&player, &v);
-    let again = client.start_race(&player, &4);
+    let err = client.try_submit_reaction(&player, &(MAX_REACTION_MS + 1)).err().unwrap();
+    assert_eq!(err, Ok(Error::BadReaction));
+}
+
+#[test]
+fn jump_start_ranks_last() {
+    let (_env, player, client) = setup();
+    let race = client.start_race(&player, &0);
+    let (place_jump, _) = rank_grid(race.seed, 0, true);
+    let (place_good, _) = rank_grid(race.seed, 200, false);
+    assert_eq!(place_jump, GRID_SIZE);
+    assert!(place_good < place_jump);
+    let result = client.submit_reaction(&player, &0u32);
+    assert!(result.jumped);
+    assert_eq!(result.place, GRID_SIZE);
+    assert_eq!(result.points, POINTS[(GRID_SIZE - 1) as usize]);
+}
+
+#[test]
+fn ranking_faster_reaction_beats_slower() {
+    let seed = 123456789u64;
+    let (fast, pf) = rank_grid(seed, 150, false);
+    let (slow, ps) = rank_grid(seed, 400, false);
+    assert!(fast <= slow);
+    assert!(pf >= ps);
+}
+
+#[test]
+fn submit_awards_points_and_season() {
+    let (_env, player, client) = setup();
+    client.start_race(&player, &4);
+    let result = client.submit_reaction(&player, &210u32);
+    assert!(!result.jumped);
+    assert_eq!(result.reaction_ms, 210);
+    assert!(result.place >= 1 && result.place <= GRID_SIZE);
+    assert_eq!(result.points, POINTS[(result.place - 1) as usize]);
+    let season = client.get_season(&player);
+    assert_eq!(season.races, 1);
+    assert_eq!(season.points, result.points);
+    assert_eq!(season.best_place, result.place);
+    assert_eq!(season.best_reaction_ms, 210);
+}
+
+#[test]
+fn finished_does_not_block_new_start() {
+    let (_env, player, client) = setup();
+    client.start_race(&player, &1);
+    client.submit_reaction(&player, &250u32);
+    let again = client.start_race(&player, &5);
     assert_eq!(again.status, RaceStatus::Active);
 }
 
 #[test]
-fn checkpoint_extends_active_race() {
-    let (_env, player, client) = setup();
-    client.start_race(&player, &4);
-    assert_eq!(client.checkpoint(&player).status, RaceStatus::Active);
+fn season_ttl_written() {
+    let (env, player, client) = setup();
+    client.start_race(&player, &2);
+    client.submit_reaction(&player, &180u32);
+    assert!(env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .has(&DataKey::Season(player.clone()))
+    }));
 }
 
 #[test]
-fn helpers_expose_constants() {
-    let (_env, _player, client) = setup();
-    assert_eq!(client.race_distance(), RACE_DIST as u32);
-    assert_eq!(client.grid_size(), GRID_SIZE);
-}
-
-#[test]
-fn pack_unpack_roundtrip() {
-    assert_eq!(unpack_steer(pack_input(2, 0)), 2);
-    assert_eq!(unpack_throttle(pack_input(1, 2)), 2);
+fn rivals_deterministic_from_seed() {
+    let a = rival_reaction(42, 3);
+    let b = rival_reaction(42, 3);
+    assert_eq!(a, b);
+    assert!(a >= 160 && a < 440);
 }
