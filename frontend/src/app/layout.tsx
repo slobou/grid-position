@@ -8,6 +8,9 @@ const titillium = Titillium_Web({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-f1",
+  // Kill the metric-adjusted serif fallback (reads as Times until/unless the woff2 wins).
+  adjustFontFallback: false,
+  fallback: ["Arial Narrow", "Segoe UI", "Helvetica Neue", "Helvetica", "Arial", "sans-serif"],
 });
 
 export const metadata: Metadata = {

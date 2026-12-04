@@ -8,7 +8,7 @@
   --text: #f2f4f7;
   --muted: #8b93a7;
   --line: rgba(255, 255, 255, 0.08);
-  --font-sans: var(--font-f1), "Titillium Web", "Arial Narrow", Helvetica, sans-serif;
+  --font-sans: var(--font-f1), "Titillium Web", "Arial Narrow", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
 * {
