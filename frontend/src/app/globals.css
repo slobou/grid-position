@@ -8,7 +8,7 @@
   --text: #f2f4f7;
   --muted: #8b93a7;
   --line: rgba(255, 255, 255, 0.08);
-  --font: var(--font-f1), "Titillium Web", "Arial Narrow", sans-serif;
+  --font-sans: var(--font-f1), "Titillium Web", "Arial Narrow", Helvetica, sans-serif;
 }
 
 * {
@@ -24,11 +24,13 @@ body {
     radial-gradient(900px 500px at 90% 10%, rgba(40, 60, 120, 0.2), transparent 50%),
     linear-gradient(180deg, #10131a 0%, var(--carbon) 40%, #080a0e 100%);
   color: var(--text);
-  font-family: var(--font);
+  font-family: var(--font-sans);
+  font-synthesis: none;
 }
 
 button,
-input {
+input,
+a {
   font-family: inherit;
 }
 
@@ -64,12 +66,14 @@ a {
   color: var(--f1-red);
   font-size: 11px;
   font-weight: 700;
+  font-style: italic;
 }
 
 .brand h1 {
   margin: 0;
   font-size: clamp(2rem, 5vw, 3.2rem);
   font-weight: 900;
+  font-style: italic;
   letter-spacing: -0.02em;
   line-height: 0.95;
   text-transform: uppercase;
@@ -80,6 +84,7 @@ a {
   color: var(--muted);
   max-width: 42ch;
   font-size: 15px;
+  font-weight: 600;
 }
 
 .wallet-row {
@@ -96,6 +101,7 @@ a {
   background: var(--f1-red);
   color: #fff;
   font-weight: 700;
+  font-style: italic;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding: 12px 18px;
@@ -148,11 +154,12 @@ a {
   text-transform: uppercase;
   color: var(--muted);
   font-weight: 700;
+  font-style: italic;
 }
 
 .team-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 10px;
 }
 
@@ -165,8 +172,8 @@ a {
   padding: 12px;
   cursor: pointer;
   overflow: hidden;
-  min-height: 108px;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  min-height: 118px;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .team-card::before {
@@ -186,11 +193,16 @@ a {
 
 .team-card.selected {
   border-color: var(--team);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--team) 50%, transparent);
+  box-shadow:
+    0 0 0 1px var(--team),
+    inset 0 0 0 1px color-mix(in srgb, var(--team) 40%, transparent),
+    0 8px 24px color-mix(in srgb, var(--team) 22%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--team) 16%, #0e1117), #0e1117 55%);
 }
 
 .team-card .name {
   font-weight: 800;
+  font-style: italic;
   font-size: 15px;
   letter-spacing: 0.02em;
 }
@@ -200,14 +212,24 @@ a {
   font-size: 12px;
   letter-spacing: 0.16em;
   margin-top: 2px;
+  font-weight: 700;
 }
 
 .team-car {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
-  width: 86px;
-  height: 28px;
+  right: 6px;
+  bottom: 6px;
+  width: 96px;
+  height: 34px;
+  transition: transform 0.15s ease;
+}
+
+.team-card.selected .team-car {
+  width: 118px;
+  height: 42px;
+  transform: scale(1.08);
+  right: 4px;
+  bottom: 4px;
 }
 
 .actions {
@@ -222,6 +244,7 @@ a {
   min-height: 1.4em;
   color: var(--muted);
   font-size: 14px;
+  font-weight: 600;
 }
 
 .status-line.error {
@@ -249,51 +272,97 @@ a {
   overflow: hidden;
 }
 
-.tower-head {
+.tower-head,
+.tower-row {
   display: grid;
-  grid-template-columns: 48px 1fr 100px 72px;
+  grid-template-columns: 56px minmax(140px, 1.4fr) 100px 88px 64px;
   gap: 8px;
+  align-items: center;
   padding: 10px 14px;
+}
+
+.tower-head {
   background: #151922;
   color: var(--muted);
   font-size: 11px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   font-weight: 700;
+  font-style: italic;
   border-bottom: 1px solid var(--line);
 }
 
 .tower-row {
-  display: grid;
-  grid-template-columns: 48px 1fr 100px 72px;
-  gap: 8px;
-  align-items: center;
-  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
 }
 
 .tower-row.you {
-  background: rgba(225, 6, 0, 0.12);
+  background: rgba(225, 6, 0, 0.14);
 }
 
-.tower-row .pos {
+.pos-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 28px;
+  padding: 0 8px;
+  background: #11151c;
+  border-left: 3px solid var(--team, var(--f1-red));
   font-weight: 900;
+  font-style: italic;
   font-size: 18px;
+}
+
+.tower-row.you .pos-badge {
+  background: var(--f1-red);
+  color: #fff;
+  border-left-color: #fff;
 }
 
 .tower-row .driver {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  min-width: 0;
+}
+
+.driver-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.driver-meta .code {
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+}
+
+.driver-meta .team-name {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bar {
   width: 5px;
-  height: 22px;
+  height: 28px;
+  flex-shrink: 0;
   background: var(--team);
+}
+
+.jump-tag {
+  color: #ff7a72;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  font-size: 12px;
 }
 
 .meta-grid {
@@ -314,12 +383,15 @@ a {
   font-size: 11px;
   letter-spacing: 0.18em;
   text-transform: uppercase;
+  font-style: italic;
+  font-weight: 700;
 }
 
 .stat .value {
   margin-top: 6px;
   font-size: 22px;
   font-weight: 800;
+  font-style: italic;
 }
 
 .banner {
@@ -327,7 +399,8 @@ a {
   padding: 14px 16px;
   background: linear-gradient(90deg, rgba(225, 6, 0, 0.25), transparent);
   border-left: 4px solid var(--f1-red);
-  font-weight: 700;
+  font-weight: 800;
+  font-style: italic;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -336,6 +409,7 @@ a {
   margin-top: 28px;
   color: var(--muted);
   font-size: 13px;
+  font-weight: 600;
 }
 
 @media (max-width: 720px) {
@@ -346,7 +420,8 @@ a {
 
   .tower-head,
   .tower-row {
-    grid-template-columns: 36px 1fr 72px 56px;
-    font-size: 13px;
+    grid-template-columns: 44px 1fr 72px 64px 48px;
+    font-size: 12px;
+    gap: 6px;
   }
 }
