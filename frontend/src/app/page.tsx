@@ -15,7 +15,7 @@ import {
   type RaceResult,
   type SeasonBoard,
 } from "../lib/chain";
-import { buildGrid } from "../lib/rank";
+import { JUMP_RANK_MS, buildGrid } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
 
@@ -23,21 +23,33 @@ type Mode = "lobby" | "lights" | "racing" | "results";
 
 function CarMini({ primary, secondary, accent }: { primary: string; secondary: string; accent: string }) {
   return (
-    <svg className="team-car" viewBox="0 0 86 28" aria-hidden>
-      <rect x="8" y="4" width="58" height="20" rx="4" fill={primary} />
-      <rect x="66" y="10" width="14" height="8" fill={primary} />
-      <rect x="70" y="2" width="4" height="24" fill={secondary} />
-      <rect x="4" y="2" width="4" height="24" fill={secondary} />
-      <rect x="2" y="0" width="8" height="3" fill={accent} />
-      <rect x="2" y="25" width="8" height="3" fill={accent} />
-      <ellipse cx="42" cy="14" rx="8" ry="6" fill="#0a0a0a" />
-      <path d="M34 14 Q42 6 50 14" stroke="#ccc" strokeWidth="1.5" fill="none" />
-      <rect x="12" y="2" width="10" height="5" fill="#111" />
-      <rect x="12" y="21" width="10" height="5" fill="#111" />
-      <rect x="48" y="2" width="10" height="5" fill="#111" />
-      <rect x="48" y="21" width="10" height="5" fill="#111" />
+    <svg className="team-car" viewBox="0 0 120 40" aria-hidden>
+      <ellipse cx="58" cy="34" rx="42" ry="5" fill="rgba(0,0,0,0.35)" />
+      <rect x="22" y="8" width="14" height="8" rx="3" fill="#111" />
+      <rect x="70" y="8" width="14" height="8" rx="3" fill="#111" />
+      <rect x="22" y="24" width="14" height="8" rx="3" fill="#111" />
+      <rect x="70" y="24" width="14" height="8" rx="3" fill="#111" />
+      <path d="M18 14 C14 14 12 18 12 20 C12 22 14 26 18 26 L78 27 C90 27 98 23 102 20 C98 17 90 13 78 13 Z" fill={primary} />
+      <path d="M20 18 H96 L98 20 L96 22 H20 Z" fill={secondary} opacity="0.9" />
+      <path d="M96 17 L112 19 L112 21 L96 23 Z" fill={primary} />
+      <rect x="108" y="10" width="6" height="20" fill={secondary} />
+      <rect x="106" y="8" width="10" height="3" fill={accent} />
+      <rect x="106" y="29" width="10" height="3" fill={accent} />
+      <rect x="10" y="10" width="6" height="20" fill={secondary} />
+      <rect x="8" y="8" width="10" height="3" fill={accent} />
+      <rect x="8" y="29" width="10" height="3" fill={accent} />
+      <ellipse cx="58" cy="20" rx="10" ry="7" fill="#050505" />
+      <path d="M50 21 Q58 12 66 21" stroke="#ddd" strokeWidth="2" fill="none" />
+      <path d="M52 22 L58 14 L64 22" stroke="#bbb" strokeWidth="1.4" fill="none" />
     </svg>
   );
+}
+
+function gapLabel(ms: number, leaderMs: number, place: number, jumped: boolean): string {
+  if (jumped) return "JUMP START";
+  if (place === 1) return "LEADER";
+  const gap = Math.max(0, ms - leaderMs);
+  return `+${gap} ms`;
 }
 
 export default function Home() {
@@ -149,16 +161,14 @@ export default function Home() {
     setError("");
     setBusy(true);
     try {
-      if (asPractice) {
+      if (asPractice || !address) {
         setPractice(true);
-        setAddress(null);
         setSeed(BigInt(Math.floor(Math.random() * 1e15)) ^ BigInt(Date.now()));
         setTxHash(null);
         setStatus("Practice race armed.");
         startLightsSequence();
         return;
       }
-      if (!address) throw new Error("Connect a Testnet wallet first.");
       const { hash, race } = await startRaceOnChain(address, teamId);
       setSeed(BigInt(race.seed));
       setTxHash(hash);
@@ -215,17 +225,20 @@ export default function Home() {
     async (ms: number, wasJump: boolean) => {
       setMode("racing");
       const start = performance.now();
-      const duration = 4500;
+      const duration = 4800;
       const tick = (now: number) => {
         const t = Math.min(1, (now - start) / duration);
         setRaceProgress(t);
         if (t < 1) {
           raceRaf.current = requestAnimationFrame(tick);
         } else {
+          setRaceProgress(1); // freeze final ranked frame
           void (async () => {
+            const grid = buildGrid(seed, ms, wasJump);
+            const me = grid.find((c) => c.isPlayer);
             let final: RaceResult = {
-              place: buildGrid(seed, ms, wasJump).find((c) => c.isPlayer)?.place ?? 10,
-              points: buildGrid(seed, ms, wasJump).find((c) => c.isPlayer)?.points ?? 1,
+              place: me?.place ?? 10,
+              points: me?.points ?? 1,
               reaction_ms: wasJump ? 0 : ms,
               jumped: wasJump,
               status: "Finished",
@@ -256,7 +269,6 @@ export default function Home() {
   const onLaunch = useCallback(() => {
     if (mode !== "lights" || launched.current) return;
     if (!lightsOut) {
-      // jump start
       launched.current = true;
       clearTimers();
       setJumped(true);
@@ -299,6 +311,11 @@ export default function Home() {
     return buildGrid(seed, reactionMs ?? 0, jumped);
   }, [seed, reactionMs, jumped]);
 
+  const leaderMs = useMemo(() => {
+    if (!tower.length) return 0;
+    return Math.min(...tower.map((c) => (c.jumped ? JUMP_RANK_MS : c.reactionMs)));
+  }, [tower]);
+
   const team = teamById(teamId);
 
   return (
@@ -322,9 +339,6 @@ export default function Home() {
               Connect wallet
             </button>
           )}
-          <button className="btn ghost slim" type="button" onClick={() => void beginRace(true)} disabled={busy}>
-            Practice
-          </button>
         </div>
       </header>
 
@@ -347,8 +361,16 @@ export default function Home() {
             ))}
           </div>
           <div className="actions">
-            <button className="btn" type="button" disabled={busy || !address} onClick={() => void beginRace(false)}>
+            <button
+              className="btn"
+              type="button"
+              disabled={busy}
+              onClick={() => void beginRace(!!address ? false : true)}
+            >
               Start race
+            </button>
+            <button className="btn ghost" type="button" onClick={() => void beginRace(true)} disabled={busy}>
+              Practice
             </button>
             {activeOnChain && (
               <>
@@ -361,7 +383,9 @@ export default function Home() {
               </>
             )}
           </div>
-          <p className={`status-line${error ? " error" : ""}`}>{error || status || `Selected ${team.name}.`}</p>
+          <p className={`status-line${error ? " error" : ""}`}>
+            {error || status || `Selected ${team.name}.${address ? "" : " Start race runs Practice without a wallet."}`}
+          </p>
           {season && address && (
             <div className="meta-grid">
               <div className="stat">
@@ -397,7 +421,7 @@ export default function Home() {
             lightsOut={lightsOut}
             reactionMs={reactionMs}
             jumped={jumped}
-            raceProgress={raceProgress}
+            raceProgress={mode === "results" ? 1 : raceProgress}
             onLaunch={onLaunch}
           />
           <p className={`status-line${error ? " error" : ""}`}>{error || status}</p>
@@ -419,18 +443,29 @@ export default function Home() {
               <span>Pos</span>
               <span>Driver</span>
               <span>React</span>
+              <span>Gap</span>
               <span>Pts</span>
             </div>
             {tower.map((c) => {
               const t = c.isPlayer ? team : rivalTeam(teamId, c.index);
               return (
                 <div key={c.index} className={`tower-row${c.isPlayer ? " you" : ""}`}>
-                  <span className="pos">{c.place}</span>
+                  <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
+                    {c.place}
+                  </span>
                   <span className="driver">
                     <span className="bar" style={{ ["--team" as string]: t.primary }} />
-                    {c.isPlayer ? "YOU" : t.short}
+                    <span className="driver-meta">
+                      <span className="code">{c.isPlayer ? "YOU" : t.short}</span>
+                      <span className="team-name">{t.name}</span>
+                    </span>
                   </span>
-                  <span>{c.jumped ? "JUMP" : `${c.reactionMs} ms`}</span>
+                  <span className={c.jumped ? "jump-tag" : undefined}>
+                    {c.jumped ? "JUMP START" : `${c.reactionMs} ms`}
+                  </span>
+                  <span className={c.jumped ? "jump-tag" : undefined}>
+                    {gapLabel(c.reactionMs, leaderMs, c.place, c.jumped)}
+                  </span>
                   <span>{c.points}</span>
                 </div>
               );
