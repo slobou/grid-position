@@ -28,7 +28,7 @@ type Props = {
 
 type Phase = "lights" | "racing" | "done";
 
-const VIEW_SCALE = 3.6; // tight follow — cars readable
+const VIEW_SCALE = 4.5; // tight follow — cars readable
 
 export default function GameCanvas({
   seed,
