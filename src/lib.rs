@@ -1,30 +1,32 @@
 //! Grid Position — controllable top-down F1 race on Soroban.
 //!
 //! Fixed-step integer physics shared with the TypeScript client.
-//! Input log: `[reaction_ms, tick0, tick1, …]` where each tick packs
-//! steer (low 2 bits) + throttle (next 2 bits).
+//! Laps require ordered sector checkpoints + a minimum lap time.
+//! Input log: `[reaction_ms, tick0, tick1, …]` (steer + throttle packed).
 #![no_std]
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
 pub const TEAM_COUNT: u32 = 10;
 pub const GRID_SIZE: u32 = 10;
 pub const LAPS: u32 = 2;
-/// Track length in fixed units (1 unit ≈ small world step).
-pub const TRACK_LEN: u32 = 2400;
-pub const RACE_DIST: u32 = LAPS * TRACK_LEN;
-pub const MAX_TICKS: u32 = 900;
+pub const TRACK_LEN: u32 = 3200;
+pub const RACE_DIST: i32 = (LAPS * TRACK_LEN) as i32;
+pub const SECTORS: u32 = 4;
+pub const SECTOR_LEN: u32 = TRACK_LEN / SECTORS;
+/// ~20s/lap at 20Hz — prevents start/finish line hopping.
+pub const MIN_LAP_TICKS: u32 = 400;
+/// Reject absurdly short races (old ~11s runs).
+pub const MIN_RACE_TICKS: u32 = 1000;
+pub const MAX_TICKS: u32 = 5000;
 
-/// Half-width of asphalt in lateral fixed units.
 pub const HALF_ASPHALT: i32 = 48;
-pub const HALF_GRASS: i32 = 70;
 pub const BARRIER: i32 = 78;
-
-pub const MAX_SPEED: i32 = 28;
-pub const ACCEL: i32 = 2;
-pub const BRAKE: i32 = 4;
+pub const MAX_SPEED: i32 = 6;
+pub const ACCEL: i32 = 1;
+pub const BRAKE: i32 = 3;
 pub const DRAG: i32 = 1;
-pub const GRIP: i32 = 3; // heading pull toward track each tick
-pub const GRASS_DRAG: i32 = 3;
+pub const GRIP: i32 = 3;
+pub const GRASS_DRAG: i32 = 2;
 
 pub const MIN_REACTION_MS: u32 = 100;
 pub const MAX_REACTION_MS: u32 = 8_000;
@@ -37,7 +39,6 @@ pub const SCORE_TTL_EXTEND_TO: u32 = 518_400;
 
 pub const POINTS: [u32; 10] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
-/// Pack: steer 0=left 1=center 2=right; throttle 0=brake 1=coast 2=accel.
 pub fn pack_input(steer: u32, throttle: u32) -> u32 {
     (steer & 3) | ((throttle & 3) << 2)
 }
@@ -108,6 +109,7 @@ pub enum Error {
     EmptyInputs = 6,
     BadTeam = 7,
     ImpossibleReaction = 8,
+    ImpossiblePace = 9,
 }
 
 #[contract]
@@ -199,6 +201,12 @@ impl GridPosition {
         }
 
         let outcome = replay(race.seed, &inputs, jumped)?;
+        if outcome.ticks < MIN_RACE_TICKS {
+            return Err(Error::ImpossiblePace);
+        }
+        if outcome.laps < LAPS {
+            return Err(Error::ImpossiblePace);
+        }
         race.status = RaceStatus::Finished;
         temp.set(&key, &race);
         temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
@@ -237,7 +245,7 @@ impl GridPosition {
     }
 
     pub fn race_distance(_env: Env) -> u32 {
-        RACE_DIST
+        RACE_DIST as u32
     }
 
     pub fn grid_size(_env: Env) -> u32 {
@@ -250,58 +258,53 @@ struct Outcome {
     points: u32,
     ticks: u32,
     progress: u32,
+    laps: u32,
 }
 
 #[derive(Clone, Copy)]
 struct Car {
-    s: u32,      // progress along track
-    lat: i32,    // lateral
-    hdg: i32,    // heading vs tangent, degrees*1 (-60..60)
-    spd: i32,    // speed
+    s: i32,
+    lat: i32,
+    hdg: i32,
+    spd: i32,
+    lap: u32,
+    next_sector: u32,
+    lap_start_tick: u32,
     finished_tick: u32,
 }
 
 fn isin(deg: i32) -> i32 {
-    // Approx sin in Q0 with amplitude 100, deg in -90..90
     let d = deg.clamp(-90, 90);
-    // piecewise: sin≈ d*(180-|d|)*4/(40500) style — use simple linear for gameplay
-    // return (d * 100) / 90  → -100..100
     (d * 100) / 90
 }
 
 fn icos(deg: i32) -> i32 {
-    // cos ≈ 100 - |sin|/2 for small angles — better: icos(d)=isin(90-|d|) with sign
     let ad = deg.abs().clamp(0, 90);
     ((90 - ad) * 100) / 90
 }
 
-fn curvature_at(s: u32) -> i32 {
-    // Higher in corner segments of the lap (TRACK_LEN).
-    let p = s % TRACK_LEN;
-    // hairpin ~0.55-0.70, S ~0.70-0.85, chicane ~0.85-0.95
-    if (1320..1680).contains(&p) {
+fn curvature_at(s: i32) -> i32 {
+    let p = ((s.rem_euclid(TRACK_LEN as i32)) as u32) % TRACK_LEN;
+    if (1600..2100).contains(&p) {
         8
-    } else if (1680..2040).contains(&p) {
+    } else if (2100..2600).contains(&p) {
         6
-    } else if (2040..2280).contains(&p) {
+    } else if (2600..3000).contains(&p) {
         7
-    } else if (600..900).contains(&p) {
+    } else if (700..1100).contains(&p) {
         4
     } else {
         1
     }
 }
 
-fn step_car(car: &mut Car, steer: u32, throttle: u32) {
+fn step_car(car: &mut Car, steer: u32, throttle: u32, tick: u32) {
     if car.finished_tick > 0 {
         return;
     }
-    // Turn rate depends on speed (slower = tighter)
-    let turn = if car.spd < 8 {
-        6
-    } else if car.spd < 16 {
-        4
-    } else if car.spd < 22 {
+    let turn = if car.spd < 3 {
+        5
+    } else if car.spd < 5 {
         3
     } else {
         2
@@ -311,15 +314,13 @@ fn step_car(car: &mut Car, steer: u32, throttle: u32) {
     } else if steer == 2 {
         car.hdg += turn;
     }
-    // Slight drift: grip pulls heading toward 0
     if car.hdg > 0 {
         car.hdg = (car.hdg - GRIP).max(0);
     } else if car.hdg < 0 {
         car.hdg = (car.hdg + GRIP).min(0);
     }
-    car.hdg = car.hdg.clamp(-55, 55);
+    car.hdg = car.hdg.clamp(-50, 50);
 
-    // Throttle / brake / coast
     if throttle == 2 {
         car.spd += ACCEL;
     } else if throttle == 0 {
@@ -328,70 +329,98 @@ fn step_car(car: &mut Car, steer: u32, throttle: u32) {
         car.spd -= DRAG;
     }
 
-    // Grass / barrier
     let alat = car.lat.abs();
     if alat > HALF_ASPHALT {
         car.spd -= GRASS_DRAG;
         if alat > BARRIER {
-            // Bounce
             car.lat = if car.lat > 0 { BARRIER - 2 } else { -(BARRIER - 2) };
             car.hdg = -car.hdg / 2;
             car.spd = (car.spd / 2).max(0);
         }
     }
-    // Corner speed scrub if heading high
-    let curv = curvature_at(car.s);
-    if car.spd > 18 && curv >= 6 && car.hdg.abs() < 8 {
-        // understeer scrub when not turning enough into corner
+    let curv = curvature_at(car.s.max(0));
+    if car.spd > 4 && curv >= 6 && car.hdg.abs() < 10 {
         car.spd -= 1;
     }
     car.spd = car.spd.clamp(0, MAX_SPEED);
 
-    // Integrate
     let forward = (car.spd * icos(car.hdg)) / 100;
     let lateral = (car.spd * isin(car.hdg)) / 100;
-    if forward > 0 {
-        car.s = car.s.saturating_add(forward as u32);
-    }
+    car.s += forward;
     car.lat = (car.lat + lateral).clamp(-(BARRIER + 4), BARRIER + 4);
+
+    update_sectors(car, tick);
+}
+
+fn update_sectors(car: &mut Car, tick: u32) {
+    if car.finished_tick > 0 || car.s < 0 {
+        return;
+    }
+    // Absolute sector index along the race distance
+    let abs_s = car.s as u32;
+    let target = car.lap * TRACK_LEN + (car.next_sector + 1) * SECTOR_LEN;
+    if abs_s < target {
+        return;
+    }
+    // Crossed next sector line
+    if car.next_sector + 1 < SECTORS {
+        car.next_sector += 1;
+        return;
+    }
+    // Finish-line sector: complete lap only if min time elapsed
+    if tick.saturating_sub(car.lap_start_tick) < MIN_LAP_TICKS {
+        // Hold just behind the line until min lap time
+        let hold = ((car.lap + 1) * TRACK_LEN - 1) as i32;
+        if car.s > hold {
+            car.s = hold;
+        }
+        return;
+    }
+    car.lap += 1;
+    car.next_sector = 0;
+    car.lap_start_tick = tick;
+    if car.lap >= LAPS {
+        car.finished_tick = tick;
+        car.s = RACE_DIST;
+    }
 }
 
 fn ai_input(seed: u64, car_id: u32, tick: u32, car: Car) -> (u32, u32) {
     let n = mix(seed, car_id as u64 * 1009 + tick as u64 * 17);
-    let curv = curvature_at(car.s);
+    let curv = curvature_at(car.s.max(0));
     let target_spd = if curv >= 7 {
-        14
+        3
     } else if curv >= 5 {
-        18
+        4
     } else {
-        24
+        5
     };
-    // Target slight inside on corners
     let target_lat: i32 = if curv >= 6 {
-        if n % 2 == 0 { -10 } else { 10 }
+        if n % 2 == 0 {
+            -12
+        } else {
+            12
+        }
     } else {
         ((mix(seed, 40 + car_id as u64) % 21) as i32) - 10
     };
-
     let mut steer = 1u32;
-    if car.lat > target_lat + 4 || car.hdg > 6 {
-        steer = 0; // left
-    } else if car.lat < target_lat - 4 || car.hdg < -6 {
-        steer = 2;
-    }
-    // Also steer into heading correction
-    if car.hdg > 12 {
+    if car.lat > target_lat + 5 || car.hdg > 8 {
         steer = 0;
-    } else if car.hdg < -12 {
+    } else if car.lat < target_lat - 5 || car.hdg < -8 {
         steer = 2;
     }
-
-    let throttle = if car.spd > target_spd + 2 {
-        0u32 // brake
-    } else if car.spd < target_spd - 1 {
-        2u32 // accel
+    if car.hdg > 14 {
+        steer = 0;
+    } else if car.hdg < -14 {
+        steer = 2;
+    }
+    let throttle = if car.spd > target_spd {
+        0u32
+    } else if car.spd < target_spd {
+        2u32
     } else {
-        1u32 // coast
+        1u32
     };
     (steer, throttle)
 }
@@ -402,15 +431,23 @@ fn replay(seed: u64, inputs: &Vec<u32>, jumped: bool) -> Result<Outcome, Error> 
         lat: 0,
         hdg: 0,
         spd: 0,
+        lap: 0,
+        next_sector: 0,
+        lap_start_tick: 0,
         finished_tick: 0,
     }; GRID_SIZE as usize];
 
+    // Staggered F1 grid: two columns, spaced back from the line
     for i in 0..GRID_SIZE as usize {
-        // Grid stagger
-        cars[i].s = 0;
-        cars[i].lat = ((mix(seed, 50 + i as u64) % 41) as i32) - 20;
-        cars[i].spd = if jumped && i == 0 { 0 } else { 6 };
+        let row = (i / 2) as i32;
+        let col = (i % 2) as i32;
+        cars[i].s = -(row * 36 + 8);
+        cars[i].lat = if col == 0 { -22 } else { 22 };
+        cars[i].spd = if jumped && i == 0 { 0 } else { 2 };
         cars[i].hdg = 0;
+        cars[i].lap = 0;
+        cars[i].next_sector = 0;
+        cars[i].lap_start_tick = 0;
     }
 
     let drive_len = inputs.len() - 1;
@@ -423,47 +460,40 @@ fn replay(seed: u64, inputs: &Vec<u32>, jumped: bool) -> Result<Outcome, Error> 
         };
         let steer = unpack_steer(code);
         let mut throttle = unpack_throttle(code);
-        if jumped && tick < 40 && throttle == 2 {
-            throttle = 1; // stall
+        if jumped && tick < 50 && throttle == 2 {
+            throttle = 1;
         }
-        step_car(&mut cars[0], steer, throttle);
+        step_car(&mut cars[0], steer, throttle, tick);
 
         for i in 1..GRID_SIZE as usize {
             let (s, t) = ai_input(seed, i as u32, tick, cars[i]);
-            step_car(&mut cars[i], s, t);
+            step_car(&mut cars[i], s, t, tick);
         }
 
-        // Soft separation
         for i in 0..GRID_SIZE as usize {
             for j in (i + 1)..GRID_SIZE as usize {
                 if cars[i].finished_tick > 0 || cars[j].finished_tick > 0 {
                     continue;
                 }
-                let ds = cars[i].s.abs_diff(cars[j].s);
+                let ds = (cars[i].s - cars[j].s).unsigned_abs();
                 let dlat = (cars[i].lat - cars[j].lat).unsigned_abs();
-                if ds < 18 && dlat < 16 {
+                if ds < 20 && dlat < 18 {
                     if cars[i].s >= cars[j].s {
-                        cars[j].lat += if cars[j].lat >= 0 { 6 } else { -6 };
-                        cars[j].spd = (cars[j].spd - 2).max(0);
+                        cars[j].lat += if cars[j].lat >= 0 { 8 } else { -8 };
+                        cars[j].spd = (cars[j].spd - 1).max(0);
                     } else {
-                        cars[i].lat += if cars[i].lat >= 0 { 6 } else { -6 };
-                        cars[i].spd = (cars[i].spd - 2).max(0);
+                        cars[i].lat += if cars[i].lat >= 0 { 8 } else { -8 };
+                        cars[i].spd = (cars[i].spd - 1).max(0);
                     }
                 }
             }
         }
 
         tick += 1;
-        for c in cars.iter_mut() {
-            if c.finished_tick == 0 && c.s >= RACE_DIST {
-                c.finished_tick = tick;
-                c.s = RACE_DIST;
-            }
-        }
         if cars.iter().all(|c| c.finished_tick > 0) {
             break;
         }
-        if cars[0].finished_tick > 0 && tick >= cars[0].finished_tick.saturating_add(80) {
+        if cars[0].finished_tick > 0 && tick >= cars[0].finished_tick.saturating_add(120) {
             break;
         }
     }
@@ -482,6 +512,8 @@ fn replay(seed: u64, inputs: &Vec<u32>, jumped: bool) -> Result<Outcome, Error> 
                 false
             } else if b.finished_tick > 0 {
                 true
+            } else if a.lap != b.lap {
+                a.lap < b.lap
             } else {
                 a.s < b.s
             };
@@ -513,7 +545,8 @@ fn replay(seed: u64, inputs: &Vec<u32>, jumped: bool) -> Result<Outcome, Error> 
         place,
         points,
         ticks: tick,
-        progress: cars[0].s.min(RACE_DIST),
+        progress: cars[0].s.max(0).min(RACE_DIST) as u32,
+        laps: cars[0].lap,
     })
 }
 
