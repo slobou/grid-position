@@ -4,19 +4,11 @@ import { useEffect, useRef } from "react";
 import { rivalTeam, type Team } from "@/lib/teams";
 import {
   GRID_SIZE,
-  LAPS,
   TRACK_LEN,
-  LANE_MAX,
   createRace,
-  progressToLap,
-  IN_LEFT,
-  IN_RIGHT,
-  IN_ACCEL,
-  IN_BRAKE,
-  IN_COAST,
   type RaceFrame,
 } from "@/lib/sim";
-import { sampleCenterline, trackPose } from "@/lib/track";
+import { WORLD_H, WORLD_W, poseAt, sampleCenter } from "@/lib/track";
 import { playSkid, setEngineSpeed, startEngine, stopEngine } from "@/lib/sound";
 
 export type StartInfo = { reactionMs: number; jumped: boolean };
@@ -24,15 +16,19 @@ export type StartInfo = { reactionMs: number; jumped: boolean };
 type Props = {
   seed: string;
   team: Team;
-  /** Once true, run lights then race. */
   armed: boolean;
   onFrame?: (frame: RaceFrame, log: number[]) => void;
   onFinish?: (frame: RaceFrame, log: number[]) => void;
   onStartInfo?: (info: StartInfo) => void;
-  heldInput?: number | null;
+  /** steer 0 left 1 center 2 right */
+  heldSteer?: number;
+  /** throttle 0 brake 1 coast 2 accel */
+  heldThrottle?: number;
 };
 
 type Phase = "lights" | "racing" | "done";
+
+const VIEW_SCALE = 2.15; // zoom into the world
 
 export default function GameCanvas({
   seed,
@@ -41,13 +37,14 @@ export default function GameCanvas({
   onFrame,
   onFinish,
   onStartInfo,
-  heldInput,
+  heldSteer = 1,
+  heldThrottle = 1,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const keys = useRef({ left: false, right: false, up: false, down: false });
   const raceRef = useRef<ReturnType<typeof createRace> | null>(null);
   const frameRef = useRef<RaceFrame | null>(null);
-  const cam = useRef({ x: 0, y: 0 });
+  const cam = useRef({ x: WORLD_W / 2, y: WORLD_H / 2 });
   const phase = useRef<Phase>("lights");
   const lightsOn = useRef(0);
   const lightsOutAt = useRef(0);
@@ -57,6 +54,10 @@ export default function GameCanvas({
   const lastSkid = useRef(0);
   const tickAcc = useRef(0);
   const startLogged = useRef(false);
+  const heldSteerRef = useRef(heldSteer);
+  const heldThrottleRef = useRef(heldThrottle);
+  heldSteerRef.current = heldSteer;
+  heldThrottleRef.current = heldThrottle;
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -90,7 +91,6 @@ export default function GameCanvas({
     startLogged.current = false;
     raceRef.current = null;
     frameRef.current = null;
-    cam.current = { x: 0, y: 0 };
     tickAcc.current = 0;
     stopEngine();
   }, [seed, armed]);
@@ -100,6 +100,7 @@ export default function GameCanvas({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
 
     let raf = 0;
     let last = performance.now();
@@ -108,27 +109,31 @@ export default function GameCanvas({
     const resize = () => {
       const parent = canvas.parentElement;
       const w = parent?.clientWidth || 720;
-      const h = Math.min(560, Math.max(400, Math.floor(w * 0.7)));
+      const h = Math.min(520, Math.max(400, Math.floor(w * 0.62)));
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
     };
     resize();
     window.addEventListener("resize", resize);
 
-    const inputNow = () => {
-      if (heldInput != null) return heldInput;
-      if (keys.current.left) return IN_LEFT;
-      if (keys.current.right) return IN_RIGHT;
-      if (keys.current.up) return IN_ACCEL;
-      if (keys.current.down) return IN_BRAKE;
-      return IN_COAST;
+    const readControls = () => {
+      let steer = heldSteerRef.current;
+      let throttle = heldThrottleRef.current;
+      if (keys.current.left) steer = 0;
+      else if (keys.current.right) steer = 2;
+      else if (heldSteerRef.current === 1) steer = 1;
+      if (keys.current.up) throttle = 2;
+      else if (keys.current.down) throttle = 0;
+      else if (heldThrottleRef.current === 1) throttle = 1;
+      return { steer, throttle };
     };
 
-    const wantsLaunch = () => keys.current.up || heldInput === IN_ACCEL;
+    const wantsLaunch = () => keys.current.up || heldThrottleRef.current === 2;
 
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -138,18 +143,14 @@ export default function GameCanvas({
 
       if (armed && phase.current === "lights") {
         lightTimer += dt;
-        // Five red lights, ~0.8s apart
         if (lightsOn.current < 5 && lightTimer > 0.75) {
           lightsOn.current += 1;
           lightTimer = 0;
         }
         if (lightsOn.current === 5 && lightsOutAt.current === 0) {
-          // Random hold 0.2–2.5s then lights out
-          const hold = 0.2 + Math.random() * 2.3;
-          lightsOutAt.current = now + hold * 1000;
+          lightsOutAt.current = now + (0.25 + Math.random() * 2.2) * 1000;
         }
-        // Jump start: accel while lights still on
-        if (lightsOn.current > 0 && lightsOutAt.current !== 0 && now < lightsOutAt.current && wantsLaunch()) {
+        if (lightsOn.current > 0 && lightsOutAt.current && now < lightsOutAt.current && wantsLaunch()) {
           jumped.current = true;
           reactionMs.current = 0;
           phase.current = "racing";
@@ -161,48 +162,35 @@ export default function GameCanvas({
             onStartInfo?.({ reactionMs: 0, jumped: true });
           }
         } else if (lightsOutAt.current && now >= lightsOutAt.current) {
-          lightsOn.current = 0; // lights out
+          lightsOn.current = 0;
           launchArmed.current = true;
-          if (wantsLaunch()) {
-            // Instant launch on the frame lights go out — still measure
-            reactionMs.current = Math.max(1, Math.round(now - lightsOutAt.current));
-            if (reactionMs.current < 100) reactionMs.current = 100; // clamp client display; contract rejects <100 unless 0
-            // If somehow sub-100 without jump flag, bump to 100 for valid submit
-            phase.current = "racing";
-            raceRef.current = createRace(seed, reactionMs.current);
-            frameRef.current = raceRef.current.snapshot();
-            startEngine();
-            if (!startLogged.current) {
-              startLogged.current = true;
-              onStartInfo?.({ reactionMs: reactionMs.current, jumped: false });
-            }
-          }
         }
-        // After lights out, wait for first accel
         if (launchArmed.current && phase.current === "lights" && wantsLaunch()) {
-          reactionMs.current = Math.round(now - lightsOutAt.current);
-          if (reactionMs.current < 100) reactionMs.current = 100;
-          if (reactionMs.current > 8000) reactionMs.current = 8000;
+          let r = Math.round(now - lightsOutAt.current);
+          if (r < 100) r = 100;
+          if (r > 8000) r = 8000;
+          reactionMs.current = r;
           phase.current = "racing";
-          raceRef.current = createRace(seed, reactionMs.current);
+          raceRef.current = createRace(seed, r);
           frameRef.current = raceRef.current.snapshot();
           startEngine();
           if (!startLogged.current) {
             startLogged.current = true;
-            onStartInfo?.({ reactionMs: reactionMs.current, jumped: false });
+            onStartInfo?.({ reactionMs: r, jumped: false });
           }
         }
       }
 
       if (armed && phase.current === "racing" && raceRef.current) {
-        tickAcc.current += dt * 14;
+        tickAcc.current += dt * 20; // 20 Hz fixed step feel
         while (tickAcc.current >= 1 && phase.current === "racing") {
           tickAcc.current -= 1;
-          const prevLane = frameRef.current?.cars[0].lane ?? 2;
-          const frame = raceRef.current.step(inputNow());
+          const prevLat = frameRef.current?.cars[0].lat ?? 0;
+          const { steer, throttle } = readControls();
+          const frame = raceRef.current.step(steer, throttle);
           frameRef.current = frame;
-          setEngineSpeed(frame.cars[0].speed);
-          if (frame.cars[0].lane !== prevLane && now - lastSkid.current > 180) {
+          setEngineSpeed(frame.cars[0].spd / 7);
+          if (Math.abs(frame.cars[0].lat - prevLat) > 6 && now - lastSkid.current > 200) {
             playSkid();
             lastSkid.current = now;
           }
@@ -216,18 +204,13 @@ export default function GameCanvas({
       }
 
       const frame = frameRef.current;
-      if (frame) {
-        const p = trackPose(frame.cars[0].progress, frame.cars[0].lane, LANE_MAX, TRACK_LEN, w, h);
-        cam.current.x += (p.x - w / 2 - cam.current.x) * Math.min(1, dt * 3.5);
-        cam.current.y += (p.y - h / 2 - cam.current.y) * Math.min(1, dt * 3.5);
-      } else {
-        // Grid view: look at start
-        const p = trackPose(0, 2, LANE_MAX, TRACK_LEN, w, h);
-        cam.current.x += (p.x - w / 2 - cam.current.x) * Math.min(1, dt * 2);
-        cam.current.y += (p.y - h / 2 - cam.current.y) * Math.min(1, dt * 2);
-      }
+      const focus = frame
+        ? poseAt(frame.cars[0].s, frame.cars[0].lat, frame.cars[0].hdg)
+        : poseAt(0, 0, 0);
+      cam.current.x += (focus.x - cam.current.x) * Math.min(1, dt * 5);
+      cam.current.y += (focus.y - cam.current.y) * Math.min(1, dt * 5);
 
-      drawScene(ctx, w, h, cam.current, frame, team, {
+      drawWorld(ctx, w, h, cam.current, frame, team, {
         lightsOn: lightsOn.current,
         phase: phase.current,
         reactionMs: reactionMs.current,
@@ -242,7 +225,7 @@ export default function GameCanvas({
       window.removeEventListener("resize", resize);
       stopEngine();
     };
-  }, [armed, seed, team, onFrame, onFinish, onStartInfo, heldInput]);
+  }, [armed, seed, team, onFrame, onFinish, onStartInfo]);
 
   return <canvas ref={canvasRef} className="race-canvas" aria-label="Race track" />;
 }
@@ -255,7 +238,7 @@ type LightState = {
   armed: boolean;
 };
 
-function drawScene(
+function drawWorld(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
@@ -265,98 +248,129 @@ function drawScene(
   lights: LightState,
 ) {
   ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, w, h);
 
-  // Grass with subtle texture
-  ctx.fillStyle = "#3d8f3a";
-  ctx.fillRect(0, 0, w, h);
-  ctx.translate(-cam.x * 0.5, -cam.y * 0.5);
-  for (let i = 0; i < 120; i++) {
-    const gx = ((i * 97) % (w + 200)) - 40;
-    const gy = ((i * 53) % (h + 200)) - 40;
-    ctx.fillStyle = i % 2 === 0 ? "#358234" : "#459a42";
-    ctx.fillRect(gx, gy, 18, 10);
+  // Camera: center on player, zoomed
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(VIEW_SCALE, VIEW_SCALE);
+  ctx.translate(-cam.x, -cam.y);
+
+  // Textured grass tiles
+  const tile = 16;
+  const x0 = Math.floor((cam.x - w / VIEW_SCALE) / tile) * tile - tile;
+  const y0 = Math.floor((cam.y - h / VIEW_SCALE) / tile) * tile - tile;
+  const x1 = cam.x + w / VIEW_SCALE + tile;
+  const y1 = cam.y + h / VIEW_SCALE + tile;
+  for (let y = y0; y < y1; y += tile) {
+    for (let x = x0; x < x1; x += tile) {
+      const n = (x * 13 + y * 7) & 7;
+      ctx.fillStyle = n === 0 ? "#2f7a32" : n === 1 ? "#3a8f3c" : n === 2 ? "#277028" : "#348534";
+      ctx.fillRect(x, y, tile, tile);
+      if (n === 3) {
+        ctx.fillStyle = "#c9e86a";
+        ctx.fillRect(x + 4, y + 6, 2, 2);
+      }
+      if (n === 5) {
+        ctx.fillStyle = "#1f5c22";
+        ctx.fillRect(x + 10, y + 3, 3, 2);
+      }
+    }
   }
 
-  // Palm trees
-  const palms = [
-    [0.08, 0.2],
-    [0.9, 0.25],
-    [0.85, 0.75],
-    [0.05, 0.55],
-    [0.5, 0.08],
+  // River
+  ctx.fillStyle = "#2a6f9e";
+  ctx.fillRect(250, 300, 90, 18);
+  ctx.fillStyle = "#3f8fc4";
+  ctx.fillRect(250, 304, 90, 6);
+  // Bridge
+  ctx.fillStyle = "#6b4f2a";
+  ctx.fillRect(278, 292, 34, 34);
+  ctx.fillStyle = "#8b6914";
+  ctx.fillRect(282, 296, 26, 26);
+
+  // Grandstand
+  drawGrandstand(ctx, 400, 40);
+
+  const center = sampleCenter(140);
+  drawTireWalls(ctx, center, 30);
+  drawAsphaltRibbon(ctx, center, 24);
+  drawKerbs(ctx, center, 24);
+  drawEdge(ctx, center, 23);
+
+  // Trees with shadow
+  const trees = [
+    [40, 80],
+    [600, 100],
+    [560, 400],
+    [60, 360],
+    [300, 40],
+    [500, 480],
+    [200, 480],
   ];
-  for (const [px, py] of palms) {
-    drawPalm(ctx, px * w, py * h);
-  }
-
-  const center = sampleCenterline(w, h, 100);
-  // Tire barriers outside
-  drawTiresAlong(ctx, center, 28);
-  // Asphalt ribbon
-  drawAsphalt(ctx, center, 22);
-  // White edge lines
-  drawEdgeLines(ctx, center, 20);
-  // Kerbs at corners
-  drawKerbsAlong(ctx, center, 19);
+  for (const [tx, ty] of trees) drawPalm(ctx, tx, ty);
 
   // Start/finish
-  const sf = trackPose(0, 2, LANE_MAX, TRACK_LEN, w, h);
+  const sf = poseAt(0, 0, 0);
   drawCheckered(ctx, sf.x, sf.y, sf.angle);
 
-  if (frame && frame.cars[0].speed >= 3) {
-    const p = trackPose(frame.cars[0].progress, frame.cars[0].lane, LANE_MAX, TRACK_LEN, w, h);
-    ctx.strokeStyle = "rgba(255,255,255,0.28)";
-    ctx.lineWidth = 1;
-    for (let i = 0; i < 5; i++) {
-      const a = p.angle + Math.PI + (i - 2) * 0.08;
-      ctx.beginPath();
-      ctx.moveTo(p.x - Math.cos(a) * 10, p.y - Math.sin(a) * 10);
-      ctx.lineTo(p.x - Math.cos(a) * (20 + frame.cars[0].speed * 3), p.y - Math.sin(a) * (20 + frame.cars[0].speed * 3));
-      ctx.stroke();
-    }
-  }
-
+  // Cars
   if (frame) {
-    const idxs = [...Array(GRID_SIZE).keys()].sort((a, b) => frame.cars[a].progress - frame.cars[b].progress);
+    const idxs = [...Array(GRID_SIZE).keys()].sort((a, b) => frame.cars[a].s - frame.cars[b].s);
     for (const i of idxs) {
-      const car = frame.cars[i];
-      const pos = trackPose(car.progress, car.lane, LANE_MAX, TRACK_LEN, w, h);
+      const c = frame.cars[i];
+      const p = poseAt(c.s, c.lat, c.hdg);
       const liver = i === 0 ? team : rivalTeam(team.id, i);
-      drawCar(ctx, pos.x, pos.y, pos.angle, liver.primary, liver.secondary, i === 0);
+      drawCar(ctx, p.x, p.y, p.angle, liver.primary, liver.secondary, i === 0);
     }
   } else {
-    // Grid parked
     for (let i = 0; i < GRID_SIZE; i++) {
-      const lane = 1 + (i % 3);
-      const pos = trackPose(-i * 1.2, lane, LANE_MAX, TRACK_LEN, w, h);
+      const p = poseAt(Math.max(0, -i * 14), ((i % 3) - 1) * 12, 0);
       const liver = i === 0 ? team : rivalTeam(team.id, i);
-      drawCar(ctx, pos.x, pos.y, pos.angle, liver.primary, liver.secondary, i === 0);
+      drawCar(ctx, p.x, p.y, p.angle, liver.primary, liver.secondary, i === 0);
     }
   }
 
   ctx.restore();
 
-  drawHud(ctx, w, h, frame, team, lights);
+  // Minimap (screen space)
+  drawMinimap(ctx, w, h, frame, team);
   drawStartLights(ctx, w, lights);
+  if (lights.armed && lights.phase === "lights") {
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(0, h - 36, w, 36);
+    ctx.fillStyle = "#fff";
+    ctx.font = "16px VT323, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("WAIT FOR LIGHTS OUT — then hold Accel", w / 2, h - 14);
+    ctx.textAlign = "start";
+  }
 }
 
-function drawAsphalt(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
+function drawAsphaltRibbon(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.strokeStyle = "#4a5560";
+  ctx.strokeStyle = "#3a3f48";
   ctx.lineWidth = half * 2;
   ctx.beginPath();
-  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
   ctx.closePath();
   ctx.stroke();
-  ctx.strokeStyle = "#3a424c";
-  ctx.lineWidth = half * 2 - 6;
+  // texture dashes
+  ctx.strokeStyle = "#2e333b";
+  ctx.lineWidth = half * 2 - 8;
   ctx.stroke();
+  ctx.setLineDash([6, 10]);
+  ctx.strokeStyle = "rgba(255,255,255,0.2)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.stroke();
+  ctx.setLineDash([]);
 }
 
-function drawEdgeLines(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
-  ctx.strokeStyle = "rgba(255,255,255,0.85)";
+function drawEdge(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
+  ctx.strokeStyle = "#f0f0f0";
   ctx.lineWidth = 2;
   for (const side of [-1, 1]) {
     ctx.beginPath();
@@ -373,77 +387,97 @@ function drawEdgeLines(ctx: CanvasRenderingContext2D, pts: { x: number; y: numbe
   }
 }
 
-function drawKerbsAlong(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
-  const corners = [20, 21, 22, 23, 24, 35, 36, 37, 38, 50, 51, 52, 53];
-  for (const idx of corners) {
+function drawKerbs(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
+  const idxs = [25, 26, 27, 28, 45, 46, 47, 55, 56, 57, 70, 71, 72, 90, 91];
+  for (const idx of idxs) {
     if (idx >= pts.length - 1) continue;
     const a = pts[idx];
     const b = pts[idx + 1];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
-    for (let s = 0; s < 6; s++) {
-      const t = s / 6;
+    for (let s = 0; s < 5; s++) {
+      const t = s / 5;
       const x = a.x + (b.x - a.x) * t;
       const y = a.y + (b.y - a.y) * t;
       for (const side of [-1, 1]) {
-        const ox = Math.cos(ang + Math.PI / 2) * (half + 2) * side;
-        const oy = Math.sin(ang + Math.PI / 2) * (half + 2) * side;
+        const ox = Math.cos(ang + Math.PI / 2) * (half + 3) * side;
+        const oy = Math.sin(ang + Math.PI / 2) * (half + 3) * side;
         ctx.fillStyle = s % 2 === 0 ? "#e10600" : "#f8fafc";
-        ctx.fillRect(x + ox - 3, y + oy - 2, 6, 4);
+        ctx.fillRect(Math.round(x + ox - 3), Math.round(y + oy - 2), 6, 4);
       }
     }
   }
 }
 
-function drawTiresAlong(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
-  for (let i = 0; i < pts.length; i += 3) {
+function drawTireWalls(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
+  for (let i = 0; i < pts.length; i += 4) {
     const a = pts[i];
     const b = pts[Math.min(i + 1, pts.length - 1)];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     for (const side of [-1, 1]) {
-      const x = a.x + Math.cos(ang + Math.PI / 2) * (half + 10) * side;
-      const y = a.y + Math.sin(ang + Math.PI / 2) * (half + 10) * side;
+      const x = a.x + Math.cos(ang + Math.PI / 2) * (half + 12) * side;
+      const y = a.y + Math.sin(ang + Math.PI / 2) * (half + 12) * side;
       drawTireStack(ctx, x, y);
     }
   }
 }
 
 function drawTireStack(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const colors = ["#111", "#e10600", "#f8fafc"];
-  for (let r = 0; r < 3; r++) {
-    ctx.beginPath();
-    ctx.arc(x + r * 0.5, y - r * 3, 4, 0, Math.PI * 2);
-    ctx.fillStyle = colors[r % 3];
-    ctx.fill();
-    ctx.strokeStyle = "#222";
-    ctx.lineWidth = 0.5;
-    ctx.stroke();
+  const cols = ["#1a1a1a", "#e10600", "#f5f5f5"];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 2; col++) {
+      const px = Math.round(x + col * 6 - 3);
+      const py = Math.round(y - row * 5);
+      ctx.fillStyle = cols[(row + col) % 3];
+      ctx.beginPath();
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
   }
 }
 
 function drawPalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  ctx.fillStyle = "#5b3a1a";
-  ctx.fillRect(x - 2, y - 18, 4, 22);
-  ctx.fillStyle = "#1f7a3a";
-  for (let i = 0; i < 5; i++) {
-    const a = -Math.PI / 2 + (i - 2) * 0.45;
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.beginPath();
+  ctx.ellipse(x + 4, y + 6, 10, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#6b4420";
+  ctx.fillRect(x - 2, y - 20, 4, 26);
+  ctx.fillStyle = "#1f8a3a";
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i - 2.5) * 0.4;
     ctx.beginPath();
-    ctx.moveTo(x, y - 18);
-    ctx.quadraticCurveTo(x + Math.cos(a) * 16, y - 18 + Math.sin(a) * 12, x + Math.cos(a) * 22, y - 10 + Math.sin(a) * 8);
-    ctx.strokeStyle = "#1f7a3a";
-    ctx.lineWidth = 3;
+    ctx.moveTo(x, y - 20);
+    ctx.lineTo(x + Math.cos(a) * 18, y - 20 + Math.sin(a) * 12);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "#1f8a3a";
     ctx.stroke();
   }
+}
+
+function drawGrandstand(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.fillStyle = "#5a6170";
+  ctx.fillRect(x, y, 120, 36);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 14; c++) {
+      ctx.fillStyle = (r + c) % 2 ? "#e10600" : "#f8fafc";
+      ctx.fillRect(x + 4 + c * 8, y + 4 + r * 10, 6, 7);
+    }
+  }
+  ctx.fillStyle = "#333";
+  ctx.fillRect(x - 2, y - 6, 124, 6);
 }
 
 function drawCheckered(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  const size = 5;
-  for (let r = 0; r < 5; r++) {
+  for (let r = 0; r < 6; r++) {
     for (let c = 0; c < 2; c++) {
-      ctx.fillStyle = (r + c) % 2 === 0 ? "#111" : "#f8fafc";
-      ctx.fillRect(-5 + c * size, -24 + r * size, size, size);
+      ctx.fillStyle = (r + c) % 2 ? "#111" : "#fff";
+      ctx.fillRect(-6 + c * 6, -28 + r * 6, 6, 6);
     }
   }
   ctx.restore();
@@ -459,137 +493,81 @@ function drawCar(
   player: boolean,
 ) {
   ctx.save();
-  ctx.translate(x, y);
+  ctx.translate(Math.round(x), Math.round(y));
   ctx.rotate(angle);
+  // shadow
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.fillRect(-8, 4, 18, 4);
+  // wheels
   ctx.fillStyle = "#111";
-  ctx.fillRect(-7, -5, 4, 3);
-  ctx.fillRect(3, -5, 4, 3);
-  ctx.fillRect(-7, 2, 4, 3);
-  ctx.fillRect(3, 2, 4, 3);
+  ctx.fillRect(-8, -7, 5, 4);
+  ctx.fillRect(4, -7, 5, 4);
+  ctx.fillRect(-8, 3, 5, 4);
+  ctx.fillRect(4, 3, 5, 4);
+  // body (chunky)
   ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(11, 0);
-  ctx.lineTo(2, -4);
-  ctx.lineTo(-8, -3.5);
-  ctx.lineTo(-10, 0);
-  ctx.lineTo(-8, 3.5);
-  ctx.lineTo(2, 4);
-  ctx.closePath();
-  ctx.fill();
+  ctx.fillRect(-9, -5, 18, 10);
   ctx.fillStyle = accent;
-  ctx.fillRect(6, -1.5, 5, 3);
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(-1, 0, 2.2, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.fillRect(5, -3, 7, 6);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.fillRect(-3, -2, 5, 4);
   if (player) {
-    ctx.strokeStyle = "#fde68a";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(-12, -7, 24, 14);
+    ctx.strokeStyle = "#ffe066";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-11, -8, 22, 16);
   }
   ctx.restore();
 }
 
-function drawStartLights(ctx: CanvasRenderingContext2D, w: number, lights: LightState) {
-  if (!lights.armed || lights.phase === "done") return;
-  if (lights.phase === "racing" && lights.lightsOn === 0) return;
-  const bw = 220;
-  const bh = 36;
-  const x = (w - bw) / 2;
-  const y = 56;
-  ctx.fillStyle = "rgba(10,10,12,0.85)";
-  ctx.fillRect(x, y, bw, bh);
-  for (let i = 0; i < 5; i++) {
-    const on = i < lights.lightsOn;
-    ctx.beginPath();
-    ctx.arc(x + 28 + i * 42, y + 18, 10, 0, Math.PI * 2);
-    ctx.fillStyle = on ? "#e10600" : "#2a2a2e";
-    ctx.fill();
-    ctx.strokeStyle = "#555";
-    ctx.stroke();
-  }
-}
-
-function drawHud(
+function drawMinimap(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   frame: RaceFrame | null,
   team: Team,
-  lights: LightState,
 ) {
-  // Timing tower
-  ctx.fillStyle = "rgba(10,12,16,0.82)";
-  ctx.fillRect(w - 148, 12, 136, 168);
-  ctx.fillStyle = "#e10600";
-  ctx.font = "italic bold 18px 'Barlow Condensed', sans-serif";
-  ctx.fillText("F1", w - 136, 34);
-  ctx.fillStyle = "#e2e8f0";
-  ctx.font = "12px 'Barlow Condensed', sans-serif";
-  ctx.fillText("TIMING", w - 110, 34);
+  const mw = 110;
+  const mh = 88;
+  const mx = w - mw - 12;
+  const my = h - mh - 12;
+  ctx.fillStyle = "rgba(8,12,10,0.82)";
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = "#e10600";
+  ctx.strokeRect(mx, my, mw, mh);
+  const sx = mw / WORLD_W;
+  const sy = mh / WORLD_H;
+  const center = sampleCenter(60);
+  ctx.strokeStyle = "#666";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  center.forEach((p, i) => {
+    const x = mx + p.x * sx;
+    const y = my + p.y * sy;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
   if (frame) {
-    frame.order.slice(0, 10).forEach((idx, i) => {
-      const y = 52 + i * 12;
-      const label = idx === 0 ? team.short : rivalTeam(team.id, idx).short;
-      ctx.fillStyle = idx === 0 ? team.primary : "#94a3b8";
-      ctx.fillText(`${i + 1}  ${label}`, w - 136, y);
+    frame.cars.forEach((c, i) => {
+      const p = poseAt(c.s, c.lat, c.hdg);
+      ctx.fillStyle = i === 0 ? team.primary : "#aaa";
+      ctx.fillRect(mx + p.x * sx - 2, my + p.y * sy - 2, 4, 4);
     });
   }
+}
 
-  ctx.fillStyle = "rgba(10,12,16,0.82)";
-  ctx.fillRect(12, 12, 130, 72);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "bold 28px 'Barlow Condensed', sans-serif";
-  ctx.fillText(frame ? `P${frame.playerPlace}` : "GRID", 22, 42);
-  ctx.font = "13px 'Barlow Condensed', sans-serif";
-  ctx.fillStyle = "#94a3b8";
-  const lap = frame ? progressToLap(frame.cars[0].progress) : 1;
-  ctx.fillText(`LAP ${lap}/${LAPS}`, 22, 62);
-  ctx.fillStyle = team.primary;
-  ctx.fillText(team.short, 88, 62);
-
-  if (lights.phase === "racing" || lights.phase === "done") {
-    ctx.fillStyle = "rgba(10,12,16,0.82)";
-    ctx.fillRect(12, 92, 130, 28);
-    ctx.fillStyle = lights.jumped ? "#fda4af" : "#86efac";
-    ctx.font = "13px 'Barlow Condensed', sans-serif";
-    ctx.fillText(
-      lights.jumped ? "JUMP START" : `Reacción ${(lights.reactionMs / 1000).toFixed(3)} s`,
-      20,
-      110,
-    );
-  }
-
-  if (frame) {
-    ctx.fillStyle = "rgba(10,12,16,0.82)";
-    ctx.fillRect(12, h - 48, 90, 36);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "bold 18px 'Barlow Condensed', sans-serif";
-    ctx.fillText(`${frame.cars[0].speed * 48} km/h`, 20, h - 24);
-  }
-
-  if (frame?.done) {
-    ctx.fillStyle = "rgba(10,12,16,0.6)";
-    ctx.fillRect(0, h / 2 - 40, w, 80);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "bold 34px 'Barlow Condensed', sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(
-      frame.playerPlace === 1 ? "CHECKERED — P1" : `FINISHED — P${frame.playerPlace}`,
-      w / 2,
-      h / 2 + 12,
-    );
-    ctx.textAlign = "start";
-  }
-
-  if (lights.armed && lights.phase === "lights") {
-    ctx.fillStyle = "rgba(10,12,16,0.55)";
-    ctx.fillRect(0, h - 40, w, 40);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "14px 'Barlow Condensed', sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("Lights… wait for lights out, then Accel / ↑", w / 2, h - 16);
-    ctx.textAlign = "start";
+function drawStartLights(ctx: CanvasRenderingContext2D, w: number, lights: LightState) {
+  if (!lights.armed || lights.phase === "done") return;
+  if (lights.phase === "racing" && lights.lightsOn === 0) return;
+  const bw = 200;
+  const x = (w - bw) / 2;
+  const y = 16;
+  ctx.fillStyle = "rgba(10,10,12,0.9)";
+  ctx.fillRect(x, y, bw, 40);
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath();
+    ctx.arc(x + 24 + i * 38, y + 20, 11, 0, Math.PI * 2);
+    ctx.fillStyle = i < lights.lightsOn ? "#e10600" : "#222";
+    ctx.fill();
   }
 }
