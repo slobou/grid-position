@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CBLZ3YU7SZBZU2LTVZLEX2MC2ZJAQPU5TD72I63MGR43KLCFXSTQJPCU";
+  process.env.NEXT_PUBLIC_CONTRACT_ID || "CAIUGVTI6PXRMI62YIFTN7XVN7AU2J25NC2CPLVXCNZNBBSO66DZBWYM";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -43,6 +43,15 @@ export type SeasonBoard = {
   best_reaction_ms: number;
   races: number;
   last_race_ledger: number;
+};
+
+export type LeaderboardEntry = {
+  player: string;
+  reaction_ms: number;
+  team: number;
+  place: number;
+  points: number;
+  ledger: number;
 };
 
 let onPhase: ((fase: string) => void) | null = null;
@@ -208,5 +217,26 @@ export async function readGlobalWins(who: string): Promise<number> {
     return Number(await simulate(contract().call("global_wins"), who));
   } catch {
     return 0;
+  }
+}
+
+/** No wallet needed — simulate against any funded-looking source (contract id works for sim). */
+export async function readLeaderboard(source = CONTRACT_ID): Promise<LeaderboardEntry[]> {
+  try {
+    const raw = (await simulate(contract().call("leaderboard"), source)) as unknown[];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        player: String(r.player ?? ""),
+        reaction_ms: Number(r.reaction_ms ?? 0),
+        team: Number(r.team ?? 0),
+        place: Number(r.place ?? 0),
+        points: Number(r.points ?? 0),
+        ledger: Number(r.ledger ?? 0),
+      };
+    });
+  } catch {
+    return [];
   }
 }

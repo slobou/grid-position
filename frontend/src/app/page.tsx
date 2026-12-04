@@ -8,11 +8,13 @@ import {
   contractUrl,
   listenPhase,
   readGlobalWins,
+  readLeaderboard,
   readRace,
   readSeason,
   startRaceOnChain,
   submitReactionOnChain,
   txUrl,
+  type LeaderboardEntry,
   type RaceResult,
   type SeasonBoard,
 } from "../lib/chain";
@@ -68,6 +70,11 @@ function gapLabel(ms: number, leaderMs: number, place: number, jumped: boolean):
   return `+${Math.max(0, ms - leaderMs)} ms`;
 }
 
+function shortAddr(a: string): string {
+  if (!a || a.length < 8) return a || "—";
+  return `${a.slice(0, 1)}…${a.slice(-4)}`;
+}
+
 function CountUp({ value }: { value: number }) {
   const mv = useMotionValue(0);
   const spring = useSpring(mv, { stiffness: 90, damping: 18 });
@@ -94,6 +101,8 @@ export default function Home() {
   const [activeOnChain, setActiveOnChain] = useState(false);
   const [muted, setMutedUi] = useState(true);
   const [localBest, setLocalBest] = useState<LocalBest>({ bestMs: 9999, bestPlace: 99, races: 0, points: 0 });
+  const [board, setBoard] = useState<LeaderboardEntry[]>([]);
+  const [boardLoading, setBoardLoading] = useState(true);
 
   const [litCount, setLitCount] = useState(0);
   const [lightsOut, setLightsOut] = useState(false);
@@ -112,12 +121,22 @@ export default function Home() {
   const raceRaf = useRef<number>(0);
   const prevLit = useRef(0);
 
+  const refreshBoard = useCallback(async () => {
+    setBoardLoading(true);
+    try {
+      setBoard(await readLeaderboard());
+    } finally {
+      setBoardLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     listenPhase(setStatus);
     setMutedUi(loadMutePreference());
     setLocalBest(loadLocalBest());
+    void refreshBoard();
     return () => listenPhase(null);
-  }, []);
+  }, [refreshBoard]);
 
   useEffect(() => {
     if (litCount > prevLit.current) playLightOn();
@@ -339,12 +358,13 @@ export default function Home() {
             setResult(final);
             setMode("results");
             setStatus(wasJump ? "Jump start." : `Reaction ${ms} ms.`);
+            if (!wasJump) void refreshBoard();
           })();
         }
       };
       raceRaf.current = requestAnimationFrame(tick);
     },
-    [address, practice, refreshSeason, seed],
+    [address, practice, refreshBoard, refreshSeason, seed],
   );
 
   const onLaunch = useCallback(() => {
@@ -523,6 +543,58 @@ export default function Home() {
                   </div>
                 </>
               ) : null}
+            </div>
+
+            <h2 className="section-title" style={{ marginTop: 22 }}>
+              Fastest Starts
+            </h2>
+            <div className="tower board-tower" role="table" aria-label="Global fastest starts leaderboard">
+              <div className="tower-head board-head" role="row">
+                <span>Pos</span>
+                <span>Driver</span>
+                <span>React</span>
+                <span>Pts</span>
+              </div>
+              {boardLoading && (
+                <div className="tower-row" style={{ ["--i" as string]: 0 }}>
+                  <span className="driver-meta" style={{ gridColumn: "1 / -1" }}>
+                    Loading board…
+                  </span>
+                </div>
+              )}
+              {!boardLoading && board.length === 0 && (
+                <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
+                  <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
+                    No valid starts on-chain yet — be the first lights-out hero.
+                  </span>
+                </div>
+              )}
+              {!boardLoading &&
+                board.map((e, i) => {
+                  const t = teamById(e.team);
+                  const you = !!address && e.player === address;
+                  return (
+                    <div
+                      key={`${e.player}-${e.reaction_ms}`}
+                      className={`tower-row board-row${you ? " you" : ""}`}
+                      style={{ ["--i" as string]: i }}
+                      role="row"
+                    >
+                      <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
+                        {i + 1}
+                      </span>
+                      <span className="driver">
+                        <span className="bar" style={{ ["--team" as string]: t.primary }} />
+                        <span className="driver-meta">
+                          <span className="code">{you ? "YOU" : shortAddr(e.player)}</span>
+                          <span className="team-name">{t.name}</span>
+                        </span>
+                      </span>
+                      <span className="react-time">{(e.reaction_ms / 1000).toFixed(3)}</span>
+                      <span>{e.points}</span>
+                    </div>
+                  );
+                })}
             </div>
           </motion.section>
         )}

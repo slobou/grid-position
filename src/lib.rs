@@ -2,9 +2,10 @@
 //!
 //! `start_race` stores seed + team (short temporary TTL).
 //! `submit_reaction` ranks the player vs a seeded grid by reaction ms,
-//! awards place points, and writes season stats (long persistent TTL).
+//! awards place points, writes season stats, and updates the global
+//! fastest-starts leaderboard (long persistent TTL).
 #![no_std]
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
 pub const TEAM_COUNT: u32 = 10;
 pub const GRID_SIZE: u32 = 10;
@@ -12,11 +13,15 @@ pub const MIN_REACTION_MS: u32 = 100;
 pub const MAX_REACTION_MS: u32 = 8_000;
 /// Jump starts are ranked as if they reacted this slowly (last places).
 pub const JUMP_RANK_MS: u32 = 9_999;
+pub const LEADERBOARD_CAP: u32 = 10;
 
 pub const RUN_TTL_THRESHOLD: u32 = 120;
 pub const RUN_TTL_EXTEND_TO: u32 = 300;
 pub const SCORE_TTL_THRESHOLD: u32 = 17_280;
 pub const SCORE_TTL_EXTEND_TO: u32 = 518_400;
+/// Shared global board — longest-lived persistent TTL (bumped on write + read).
+pub const BOARD_TTL_THRESHOLD: u32 = 34_560;
+pub const BOARD_TTL_EXTEND_TO: u32 = 1_036_800;
 
 pub const POINTS: [u32; 10] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
@@ -60,11 +65,23 @@ pub struct SeasonBoard {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeaderboardEntry {
+    pub player: Address,
+    pub reaction_ms: u32,
+    pub team: u32,
+    pub place: u32,
+    pub points: u32,
+    pub ledger: u32,
+}
+
+#[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
     Race(Address),
     Season(Address),
     GlobalWins,
+    Leaderboard,
 }
 
 #[contracterror]
@@ -139,7 +156,6 @@ impl GridPosition {
         if reaction_ms > MAX_REACTION_MS && reaction_ms != 0 {
             return Err(Error::BadReaction);
         }
-        // reaction_ms == 0 → jump start
         let jumped = reaction_ms == 0;
         let (place, points) = rank_grid(race.seed, reaction_ms, jumped);
 
@@ -147,6 +163,9 @@ impl GridPosition {
         temp.set(&key, &race);
         temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
         touch_season(&env, &player, place, points, if jumped { JUMP_RANK_MS } else { reaction_ms });
+        if !jumped {
+            touch_leaderboard(&env, &player, reaction_ms, race.team, place, points);
+        }
 
         Ok(RaceResult {
             place,
@@ -181,6 +200,18 @@ impl GridPosition {
     pub fn grid_size(_env: Env) -> u32 {
         GRID_SIZE
     }
+
+    /// Global fastest valid starts (ascending reaction_ms). Extends board TTL.
+    pub fn leaderboard(env: Env) -> Vec<LeaderboardEntry> {
+        let board = load_board(&env);
+        bump_board(&env);
+        board
+    }
+
+    /// Cheap TTL bump for the shared leaderboard without changing entries.
+    pub fn bump_leaderboard(env: Env) {
+        bump_board(&env);
+    }
 }
 
 /// Rival reactions from seed; player inserted by reaction (jump → last).
@@ -189,10 +220,8 @@ pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
     let mut times = [0u32; GRID_SIZE as usize];
     times[0] = player_ms;
     for i in 1..GRID_SIZE as usize {
-        // 160–439 ms typical F1 starts
         times[i] = 160 + (mix(seed, 100 + i as u64) % 280) as u32;
     }
-    // Place = 1 + how many rivals are strictly faster
     let mut better = 0u32;
     for i in 1..GRID_SIZE as usize {
         if times[i] < player_ms {
@@ -205,7 +234,6 @@ pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
     } else {
         0
     };
-    // Jump start: still get points for place but place is last-ish
     (place, points)
 }
 
@@ -262,6 +290,89 @@ fn touch_season(env: &Env, player: &Address, place: u32, points: u32, reaction_m
     }
     persist.set(&key, &board);
     persist.extend_ttl(&key, SCORE_TTL_THRESHOLD, SCORE_TTL_EXTEND_TO);
+}
+
+fn load_board(env: &Env) -> Vec<LeaderboardEntry> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Leaderboard)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn bump_board(env: &Env) {
+    let persist = env.storage().persistent();
+    let key = DataKey::Leaderboard;
+    if persist.has(&key) {
+        persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
+    }
+}
+
+fn touch_leaderboard(
+    env: &Env,
+    player: &Address,
+    reaction_ms: u32,
+    team: u32,
+    place: u32,
+    points: u32,
+) {
+    let persist = env.storage().persistent();
+    let key = DataKey::Leaderboard;
+    let old = load_board(env);
+
+    // Keep one entry per player — only upgrade if this reaction is strictly better.
+    let mut filtered: Vec<LeaderboardEntry> = Vec::new(env);
+    let mut had_better = false;
+    for i in 0..old.len() {
+        let e = old.get(i).unwrap();
+        if e.player == *player {
+            if reaction_ms >= e.reaction_ms {
+                had_better = true;
+                filtered.push_back(e);
+            }
+            // else drop old slower entry; we'll insert the new one
+        } else {
+            filtered.push_back(e);
+        }
+    }
+    if had_better {
+        persist.set(&key, &filtered);
+        persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
+        return;
+    }
+
+    let entry = LeaderboardEntry {
+        player: player.clone(),
+        reaction_ms,
+        team,
+        place,
+        points,
+        ledger: env.ledger().sequence(),
+    };
+
+    // Insert sorted ascending by reaction_ms
+    let mut next: Vec<LeaderboardEntry> = Vec::new(env);
+    let mut inserted = false;
+    for i in 0..filtered.len() {
+        let e = filtered.get(i).unwrap();
+        if !inserted && reaction_ms < e.reaction_ms {
+            next.push_back(entry.clone());
+            inserted = true;
+        }
+        next.push_back(e);
+    }
+    if !inserted {
+        next.push_back(entry);
+    }
+
+    // Cap size
+    let mut capped: Vec<LeaderboardEntry> = Vec::new(env);
+    let lim = LEADERBOARD_CAP.min(next.len());
+    for i in 0..lim {
+        capped.push_back(next.get(i).unwrap());
+    }
+
+    persist.set(&key, &capped);
+    persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
 }
 
 #[cfg(test)]

@@ -498,6 +498,19 @@ a {
   font-size: 12px;
 }
 
+.board-tower .board-head,
+.board-tower .board-row,
+.board-tower .empty-board {
+  grid-template-columns: 56px minmax(140px, 1.6fr) 100px 56px;
+}
+
+.react-time {
+  font-weight: 800;
+  font-style: italic;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
 .meta-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
