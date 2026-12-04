@@ -12,13 +12,13 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CBD5SYCGXW5CNMQ6XDFYCD5RNMXE54CRTN3KNBMURI6PI6MLQ3CCUUGR";
+  process.env.NEXT_PUBLIC_CONTRACT_ID || "PLACEHOLDER_WILL_UPDATE_ON_REDEPLOY";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 export const contractUrl = `https://stellar.expert/explorer/testnet/contract/${CONTRACT_ID}`;
 
-export type RaceStatus = "Active" | "Finished";
+export type RaceStatus = "Active" | "Finished" | "Abandoned";
 
 export type Race = {
   player: string;
@@ -33,6 +33,8 @@ export type RaceResult = {
   points: number;
   ticks: number;
   progress: number;
+  reaction_ms: number;
+  jumped: boolean;
   status: RaceStatus;
 };
 
@@ -54,13 +56,14 @@ const server = new rpc.Server(RPC_URL);
 const contract = () => new Contract(CONTRACT_ID);
 
 const ERRORS: Record<number, string> = {
-  1: "You already have an active race.",
+  1: "You already have an active race — Resume it or Abandon it first.",
   2: "No active race — short TTL expired or you have not started.",
-  3: "This race already finished.",
+  3: "This race already finished or was abandoned.",
   4: "Bad input in the race log.",
-  5: "Too many ticks (max 220).",
-  6: "Input log is empty.",
-  7: "Unknown scuderia.",
+  5: "Too many ticks (max 280).",
+  6: "Input log is empty (need reaction + ticks).",
+  7: "Unknown team.",
+  8: "Impossible reaction time (under 0.100 s).",
 };
 
 function textOf(err: unknown): string {
@@ -117,6 +120,8 @@ function mapResult(raw: Record<string, unknown>): RaceResult {
     points: Number(raw.points),
     ticks: Number(raw.ticks),
     progress: Number(raw.progress),
+    reaction_ms: Number(raw.reaction_ms ?? 0),
+    jumped: Boolean(raw.jumped),
     status: statusOf(raw.status),
   };
 }
@@ -166,6 +171,11 @@ async function send(method: string, args: xdr.ScVal[], who: string) {
 
 export async function startRaceOnChain(who: string, team: number) {
   const r = await send("start_race", [addr(who), nativeToScVal(team, { type: "u32" })], who);
+  return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
+}
+
+export async function abandonRaceOnChain(who: string) {
+  const r = await send("abandon_race", [addr(who)], who);
   return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
 }
 
