@@ -7,71 +7,27 @@ export type Team = {
   accent: string;
 };
 
-/** Invented Costa Rican–flavored scuderias — no trademarked F1 teams. */
+/** 2024/25-style grid liveries drawn in CSS/canvas (educational). */
 export const TEAMS: Team[] = [
-  {
-    id: 0,
-    name: "Arenal Apex",
-    short: "ARN",
-    primary: "#0d9488",
-    secondary: "#f97316",
-    accent: "#042f2e",
-  },
-  {
-    id: 1,
-    name: "Cerro Verde",
-    short: "CVR",
-    primary: "#16a34a",
-    secondary: "#eab308",
-    accent: "#052e16",
-  },
-  {
-    id: 2,
-    name: "Pacífico Speed",
-    short: "PAC",
-    primary: "#0284c7",
-    secondary: "#f8fafc",
-    accent: "#0c4a6e",
-  },
-  {
-    id: 3,
-    name: "Volcán Racing",
-    short: "VOL",
-    primary: "#e11d48",
-    secondary: "#1c1917",
-    accent: "#fff1f2",
-  },
-  {
-    id: 4,
-    name: "Tico Torque",
-    short: "TTO",
-    primary: "#06b6d4",
-    secondary: "#d946ef",
-    accent: "#083344",
-  },
-  {
-    id: 5,
-    name: "Selva Grid",
-    short: "SLV",
-    primary: "#84cc16",
-    secondary: "#1e3a5f",
-    accent: "#f7fee7",
-  },
+  { id: 0, name: "Ferrari", short: "FER", primary: "#e10600", secondary: "#fff200", accent: "#1a0505" },
+  { id: 1, name: "Mercedes", short: "MER", primary: "#00d2be", secondary: "#c0c0c0", accent: "#0a1f1c" },
+  { id: 2, name: "Red Bull Racing", short: "RBR", primary: "#1e41ff", secondary: "#ffd200", accent: "#060a2e" },
+  { id: 3, name: "McLaren", short: "MCL", primary: "#ff8000", secondary: "#111111", accent: "#2a1000" },
+  { id: 4, name: "Aston Martin", short: "AMR", primary: "#00665e", secondary: "#cedc00", accent: "#021412" },
+  { id: 5, name: "Alpine", short: "ALP", primary: "#0090ff", secondary: "#ff87bc", accent: "#041428" },
+  { id: 6, name: "Williams", short: "WIL", primary: "#00a0de", secondary: "#ffffff", accent: "#041820" },
+  { id: 7, name: "Haas", short: "HAA", primary: "#ffffff", secondary: "#e10600", accent: "#111111" },
+  { id: 8, name: "Racing Bulls", short: "RB", primary: "#1434cb", secondary: "#ffffff", accent: "#060a2e" },
+  { id: 9, name: "Kick Sauber", short: "SAU", primary: "#00e701", secondary: "#111111", accent: "#041204" },
 ];
 
 export function teamById(id: number): Team {
-  return TEAMS[id % TEAMS.length];
+  return TEAMS[((id % TEAMS.length) + TEAMS.length) % TEAMS.length];
 }
 
-/** Rival liveries for AI cars (indices 1..GRID-1). */
-export const AI_COLORS = [
-  "#64748b",
-  "#f59e0b",
-  "#8b5cf6",
-  "#14b8a6",
-  "#ef4444",
-  "#3b82f6",
-  "#a3e635",
-  "#ec4899",
-  "#78716c",
-];
+/** Rival cars use the remaining team liveries. */
+export function rivalTeam(playerTeamId: number, carIndex: number): Team {
+  // carIndex 1..9 maps to other teams
+  const others = TEAMS.filter((t) => t.id !== playerTeamId);
+  return others[(carIndex - 1) % others.length];
+}
