@@ -60,10 +60,11 @@ const ERRORS: Record<number, string> = {
   2: "No active race — short TTL expired or you have not started.",
   3: "This race already finished or was abandoned.",
   4: "Bad input in the race log.",
-  5: "Too many ticks (max 900).",
+  5: "Too many ticks (max 5000).",
   6: "Input log is empty (need reaction + ticks).",
   7: "Unknown team.",
   8: "Impossible reaction time (under 0.100 s).",
+  9: "Impossible pace — laps need checkpoints and a real lap time.",
 };
 
 function textOf(err: unknown): string {

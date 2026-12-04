@@ -28,7 +28,7 @@ type Props = {
 
 type Phase = "lights" | "racing" | "done";
 
-const VIEW_SCALE = 4.5; // tight follow — cars readable
+const VIEW_SCALE = 3.8; // tight follow — cars readable
 
 export default function GameCanvas({
   seed,
@@ -182,14 +182,14 @@ export default function GameCanvas({
       }
 
       if (armed && phase.current === "racing" && raceRef.current) {
-        tickAcc.current += dt * 20; // 20 Hz fixed step feel
+        tickAcc.current += dt * 18; // ~18 Hz — ~60-120s races
         while (tickAcc.current >= 1 && phase.current === "racing") {
           tickAcc.current -= 1;
           const prevLat = frameRef.current?.cars[0].lat ?? 0;
           const { steer, throttle } = readControls();
           const frame = raceRef.current.step(steer, throttle);
           frameRef.current = frame;
-          setEngineSpeed(frame.cars[0].spd / 7);
+          setEngineSpeed(frame.cars[0].spd / 2);
           if (Math.abs(frame.cars[0].lat - prevLat) > 6 && now - lastSkid.current > 200) {
             playSkid();
             lastSkid.current = now;
@@ -256,24 +256,28 @@ function drawWorld(
   ctx.scale(VIEW_SCALE, VIEW_SCALE);
   ctx.translate(-cam.x, -cam.y);
 
-  // Textured grass tiles
-  const tile = 16;
+  // Textured grass tiles (several shades + tufts/flowers)
+  const tile = 8;
   const x0 = Math.floor((cam.x - w / VIEW_SCALE) / tile) * tile - tile;
   const y0 = Math.floor((cam.y - h / VIEW_SCALE) / tile) * tile - tile;
-  const x1 = cam.x + w / VIEW_SCALE + tile;
-  const y1 = cam.y + h / VIEW_SCALE + tile;
+  const x1 = cam.x + w / VIEW_SCALE + tile * 2;
+  const y1 = cam.y + h / VIEW_SCALE + tile * 2;
+  const shades = ["#2a6b2c", "#317a33", "#3a8a3c", "#286628"];
   for (let y = y0; y < y1; y += tile) {
     for (let x = x0; x < x1; x += tile) {
-      const n = (x * 13 + y * 7) & 7;
-      ctx.fillStyle = n === 0 ? "#2f7a32" : n === 1 ? "#3a8f3c" : n === 2 ? "#277028" : "#348534";
+      const n = Math.abs((x * 19 + y * 11) | 0) % 4;
+      ctx.fillStyle = shades[n];
       ctx.fillRect(x, y, tile, tile);
-      if (n === 3) {
-        ctx.fillStyle = "#c9e86a";
-        ctx.fillRect(x + 4, y + 6, 2, 2);
-      }
-      if (n === 5) {
-        ctx.fillStyle = "#1f5c22";
-        ctx.fillRect(x + 10, y + 3, 3, 2);
+      const m = Math.abs((x * 7 + y * 13) | 0) % 11;
+      if (m === 0) {
+        ctx.fillStyle = "#d4ef6a";
+        ctx.fillRect(x + 2, y + 3, 2, 2);
+      } else if (m === 3) {
+        ctx.fillStyle = "#1d5520";
+        ctx.fillRect(x + 5, y + 1, 2, 3);
+      } else if (m === 7) {
+        ctx.fillStyle = "#f0c4de";
+        ctx.fillRect(x + 3, y + 5, 1, 1);
       }
     }
   }
@@ -293,10 +297,10 @@ function drawWorld(
   drawGrandstand(ctx, 400, 40);
 
   const center = sampleCenter(140);
-  drawTireWalls(ctx, center, 38);
-  drawAsphaltRibbon(ctx, center, 34);
-  drawKerbs(ctx, center, 34);
-  drawEdge(ctx, center, 33);
+  drawTireWalls(ctx, center, 40);
+  drawAsphaltRibbon(ctx, center, 30);
+  drawKerbs(ctx, center, 30);
+  drawEdge(ctx, center, 29);
 
   // Trees with shadow
   const trees = [
@@ -350,18 +354,24 @@ function drawWorld(
 function drawAsphaltRibbon(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.strokeStyle = "#3a3f48";
+  ctx.strokeStyle = "#3c424c";
   ctx.lineWidth = half * 2;
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
   ctx.closePath();
   ctx.stroke();
-  // texture dashes
-  ctx.strokeStyle = "#2e333b";
-  ctx.lineWidth = half * 2 - 8;
+  ctx.strokeStyle = "#323842";
+  ctx.lineWidth = half * 2 - 6;
   ctx.stroke();
-  ctx.setLineDash([6, 10]);
-  ctx.strokeStyle = "rgba(255,255,255,0.2)";
+  // subtle asphalt noise speckles along path
+  for (let i = 0; i < pts.length; i += 2) {
+    const p = pts[i];
+    const n = (i * 17) % 5;
+    ctx.fillStyle = n === 0 ? "#2a3038" : "#3a4048";
+    ctx.fillRect(Math.round(p.x - 1), Math.round(p.y - 1), 2, 2);
+  }
+  ctx.setLineDash([10, 12]);
+  ctx.strokeStyle = "rgba(220,220,220,0.35)";
   ctx.lineWidth = 2;
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
@@ -388,71 +398,66 @@ function drawEdge(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[]
 }
 
 function drawKerbs(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
-  const idxs = [25, 26, 27, 28, 45, 46, 47, 55, 56, 57, 70, 71, 72, 90, 91];
+  const idxs = [24, 25, 26, 27, 28, 44, 45, 46, 47, 54, 55, 56, 57, 68, 69, 70, 71, 88, 89, 90];
   for (const idx of idxs) {
     if (idx >= pts.length - 1) continue;
     const a = pts[idx];
     const b = pts[idx + 1];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
-    for (let s = 0; s < 5; s++) {
-      const t = s / 5;
-      const x = a.x + (b.x - a.x) * t;
-      const y = a.y + (b.y - a.y) * t;
+    for (let s = 0; s < 6; s++) {
+      const tt = s / 6;
+      const x = a.x + (b.x - a.x) * tt;
+      const y = a.y + (b.y - a.y) * tt;
       for (const side of [-1, 1]) {
-        const ox = Math.cos(ang + Math.PI / 2) * (half + 3) * side;
-        const oy = Math.sin(ang + Math.PI / 2) * (half + 3) * side;
-        ctx.fillStyle = s % 2 === 0 ? "#e10600" : "#f8fafc";
-        ctx.fillRect(Math.round(x + ox - 3), Math.round(y + oy - 2), 6, 4);
+        const ox = Math.cos(ang + Math.PI / 2) * (half + 1) * side;
+        const oy = Math.sin(ang + Math.PI / 2) * (half + 1) * side;
+        ctx.fillStyle = s % 2 === 0 ? "#e10600" : "#ffffff";
+        ctx.fillRect(Math.round(x + ox - 2), Math.round(y + oy - 2), 4, 4);
       }
     }
   }
 }
 
 function drawTireWalls(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[], half: number) {
-  for (let i = 0; i < pts.length; i += 4) {
+  for (let i = 0; i < pts.length; i += 5) {
     const a = pts[i];
     const b = pts[Math.min(i + 1, pts.length - 1)];
     const ang = Math.atan2(b.y - a.y, b.x - a.x);
     for (const side of [-1, 1]) {
-      const x = a.x + Math.cos(ang + Math.PI / 2) * (half + 12) * side;
-      const y = a.y + Math.sin(ang + Math.PI / 2) * (half + 12) * side;
+      const x = a.x + Math.cos(ang + Math.PI / 2) * (half + 8) * side;
+      const y = a.y + Math.sin(ang + Math.PI / 2) * (half + 8) * side;
       drawTireStack(ctx, x, y);
     }
   }
 }
 
 function drawTireStack(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const cols = ["#1a1a1a", "#e10600", "#f5f5f5"];
-  for (let row = 0; row < 3; row++) {
+  const cols = ["#1a1a1a", "#e10600", "#f2f2f2"];
+  for (let row = 0; row < 2; row++) {
     for (let col = 0; col < 3; col++) {
-      const px = Math.round(x + col * 7 - 7);
-      const py = Math.round(y - row * 6);
+      const px = Math.round(x + col * 4 - 4);
+      const py = Math.round(y - row * 3);
       ctx.fillStyle = cols[(row + col) % 3];
       ctx.beginPath();
-      ctx.arc(px, py, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#333";
-      ctx.beginPath();
-      ctx.arc(px, py, 2, 0, Math.PI * 2);
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 }
 
 function drawPalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
   ctx.beginPath();
-  ctx.ellipse(x + 4, y + 6, 10, 4, 0, 0, Math.PI * 2);
+  ctx.ellipse(x + 2, y + 4, 7, 3, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = "#6b4420";
-  ctx.fillRect(x - 2, y - 20, 4, 26);
-  ctx.fillStyle = "#1f8a3a";
-  for (let i = 0; i < 6; i++) {
-    const a = -Math.PI / 2 + (i - 2.5) * 0.4;
+  ctx.fillRect(x - 1, y - 14, 3, 18);
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i - 2) * 0.42;
     ctx.beginPath();
-    ctx.moveTo(x, y - 20);
-    ctx.lineTo(x + Math.cos(a) * 18, y - 20 + Math.sin(a) * 12);
-    ctx.lineWidth = 4;
+    ctx.moveTo(x, y - 14);
+    ctx.lineTo(x + Math.cos(a) * 12, y - 14 + Math.sin(a) * 8);
+    ctx.lineWidth = 3;
     ctx.strokeStyle = "#1f8a3a";
     ctx.stroke();
   }
@@ -496,26 +501,53 @@ function drawCar(
   ctx.save();
   ctx.translate(Math.round(x), Math.round(y));
   ctx.rotate(angle);
+  ctx.imageSmoothingEnabled = false;
   // shadow
-  ctx.fillStyle = "rgba(0,0,0,0.3)";
-  ctx.fillRect(-8, 4, 18, 4);
-  // wheels
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
+  ctx.beginPath();
+  ctx.ellipse(1, 5, 12, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // four tires
   ctx.fillStyle = "#111";
-  ctx.fillRect(-12, -10, 7, 5);
-  ctx.fillRect(6, -10, 7, 5);
-  ctx.fillRect(-12, 5, 7, 5);
-  ctx.fillRect(6, 5, 7, 5);
-  // body (chunky)
-  ctx.fillStyle = color;
-  ctx.fillRect(-13, -7, 26, 14);
+  ctx.fillRect(-10, -9, 5, 3);
+  ctx.fillRect(6, -9, 5, 3);
+  ctx.fillRect(-10, 6, 5, 3);
+  ctx.fillRect(6, 6, 5, 3);
+  // rear wing
   ctx.fillStyle = accent;
-  ctx.fillRect(7, -4, 10, 8);
-  ctx.fillStyle = "#cbd5e1";
-  ctx.fillRect(-4, -3, 7, 6);
+  ctx.fillRect(-14, -8, 3, 16);
+  ctx.fillRect(-15, -9, 5, 2);
+  ctx.fillRect(-15, 7, 5, 2);
+  // sidepods / body
+  ctx.fillStyle = color;
+  ctx.fillRect(-11, -5, 18, 10);
+  // nose
+  ctx.fillStyle = color;
+  ctx.fillRect(6, -2, 10, 4);
+  ctx.fillStyle = accent;
+  ctx.fillRect(14, -1, 4, 2);
+  // front wing
+  ctx.fillStyle = accent;
+  ctx.fillRect(12, -7, 3, 14);
+  ctx.fillRect(11, -8, 5, 2);
+  ctx.fillRect(11, 6, 5, 2);
+  // cockpit / halo
+  ctx.fillStyle = "#1a1a1a";
+  ctx.fillRect(-3, -3, 6, 6);
+  ctx.strokeStyle = "#cfd8e3";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, 3, 0, Math.PI * 2);
+  ctx.stroke();
+  // player marker: small chevron ahead, not a giant box
   if (player) {
-    ctx.strokeStyle = "#ffe066";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-15, -12, 30, 24);
+    ctx.fillStyle = "#ffe566";
+    ctx.beginPath();
+    ctx.moveTo(20, 0);
+    ctx.lineTo(15, -3);
+    ctx.lineTo(15, 3);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
 }

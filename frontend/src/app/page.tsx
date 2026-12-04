@@ -222,7 +222,7 @@ export default function Home() {
   }
 
   const place = frame?.playerPlace ?? "—";
-  const lap = frame ? progressToLap(frame.cars[0].s) : 1;
+  const lap = frame ? progressToLap(frame.cars[0]) : 1;
   const spd = frame ? speedKmh(frame.cars[0].spd) : 0;
   const reac =
     startInfo == null ? "—" : startInfo.jumped ? "JUMP" : `${(startInfo.reactionMs / 1000).toFixed(3)}s`;

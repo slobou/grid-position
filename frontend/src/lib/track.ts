@@ -41,6 +41,7 @@ for (let i = 1; i < WORLD_POINTS.length; i++) {
 }
 
 export function poseAt(s: number, lat: number, hdg: number): { x: number; y: number; angle: number } {
+  // Negative s = still on grid behind the line (same tangent as start)
   const frac = ((s % TRACK_LEN) + TRACK_LEN) % TRACK_LEN;
   const target = (frac / TRACK_LEN) * TOTAL;
   let i = 0;
@@ -55,7 +56,7 @@ export function poseAt(s: number, lat: number, hdg: number): { x: number; y: num
   const angle = tang + (hdg * Math.PI) / 180;
   const nx = Math.cos(tang + Math.PI / 2);
   const ny = Math.sin(tang + Math.PI / 2);
-  const scale = 22 / HALF_ASPHALT;
+  const scale = 28 / HALF_ASPHALT;
   return { x: x0 + nx * lat * scale, y: y0 + ny * lat * scale, angle };
 }
 
