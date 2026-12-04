@@ -1,408 +1,465 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import GameCanvas, { type StartInfo } from "@/components/GameCanvas";
-import { TEAMS, teamById, rivalTeam, type Team } from "@/lib/teams";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import LightsRace, { type LightsPhase } from "../components/LightsRace";
 import {
-  LAPS,
-  progressToLap,
-  pointsForPlace,
-  speedKmh,
-  type RaceFrame,
-} from "@/lib/sim";
-import {
-  CONTRACT_ID,
   abandonRaceOnChain,
-  checkpointOnChain,
   contractUrl,
-  friendbotUrl,
   listenPhase,
   readGlobalWins,
   readRace,
   readSeason,
   startRaceOnChain,
-  submitRaceOnChain,
+  submitReactionOnChain,
   txUrl,
-  type Race,
   type RaceResult,
   type SeasonBoard,
-} from "@/lib/chain";
-import { connectWallet, disconnectWallet } from "@/lib/wallet";
-import { unlockAudio, playFlag } from "@/lib/sound";
+} from "../lib/chain";
+import { buildGrid } from "../lib/rank";
+import { TEAMS, rivalTeam, teamById } from "../lib/teams";
+import { connectWallet, disconnectWallet } from "../lib/wallet";
 
-type Phase = "lobby" | "racing" | "finished" | "submitting";
+type Mode = "lobby" | "lights" | "racing" | "results";
+
+function CarMini({ primary, secondary, accent }: { primary: string; secondary: string; accent: string }) {
+  return (
+    <svg className="team-car" viewBox="0 0 86 28" aria-hidden>
+      <rect x="8" y="4" width="58" height="20" rx="4" fill={primary} />
+      <rect x="66" y="10" width="14" height="8" fill={primary} />
+      <rect x="70" y="2" width="4" height="24" fill={secondary} />
+      <rect x="4" y="2" width="4" height="24" fill={secondary} />
+      <rect x="2" y="0" width="8" height="3" fill={accent} />
+      <rect x="2" y="25" width="8" height="3" fill={accent} />
+      <ellipse cx="42" cy="14" rx="8" ry="6" fill="#0a0a0a" />
+      <path d="M34 14 Q42 6 50 14" stroke="#ccc" strokeWidth="1.5" fill="none" />
+      <rect x="12" y="2" width="10" height="5" fill="#111" />
+      <rect x="12" y="21" width="10" height="5" fill="#111" />
+      <rect x="48" y="2" width="10" height="5" fill="#111" />
+      <rect x="48" y="21" width="10" height="5" fill="#111" />
+    </svg>
+  );
+}
 
 export default function Home() {
   const [address, setAddress] = useState<string | null>(null);
+  const [practice, setPractice] = useState(false);
   const [teamId, setTeamId] = useState(0);
-  const [phase, setPhase] = useState<Phase>("lobby");
-  const [seed, setSeed] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>("lobby");
+  const [seed, setSeed] = useState<bigint>(BigInt(0));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [frame, setFrame] = useState<RaceFrame | null>(null);
-  const [log, setLog] = useState<number[]>([]);
-  const [result, setResult] = useState<RaceResult | null>(null);
   const [season, setSeason] = useState<SeasonBoard | null>(null);
   const [wins, setWins] = useState(0);
-  const [lastHash, setLastHash] = useState<string | null>(null);
-  const [heldSteer, setHeldSteer] = useState(1);
-  const [heldThrottle, setHeldThrottle] = useState(1);
-  const [activeRace, setActiveRace] = useState<Race | null>(null);
-  const [startInfo, setStartInfo] = useState<StartInfo | null>(null);
-  const [lapTimeMs, setLapTimeMs] = useState(0);
+  const [activeOnChain, setActiveOnChain] = useState(false);
 
-  const team: Team = useMemo(() => teamById(teamId), [teamId]);
+  const [litCount, setLitCount] = useState(0);
+  const [lightsOut, setLightsOut] = useState(false);
+  const [reactionMs, setReactionMs] = useState<number | null>(null);
+  const [jumped, setJumped] = useState(false);
+  const [raceProgress, setRaceProgress] = useState(0);
+  const [result, setResult] = useState<RaceResult | null>(null);
+  const [txHash, setTxHash] = useState<string | null>(null);
+  const [submitHash, setSubmitHash] = useState<string | null>(null);
 
-  const refreshBoard = useCallback(async (who: string) => {
-    const [s, g, race] = await Promise.all([readSeason(who), readGlobalWins(who), readRace(who)]);
-    setSeason(s);
-    setWins(g);
-    setActiveRace(race && race.status === "Active" ? race : null);
-  }, []);
+  const lightsOutAt = useRef<number | null>(null);
+  const launched = useRef(false);
+  const timers = useRef<number[]>([]);
+  const raceRaf = useRef<number>(0);
 
   useEffect(() => {
     listenPhase(setStatus);
     return () => listenPhase(null);
   }, []);
 
-  useEffect(() => {
-    if (phase !== "racing" || !frame || frame.cars[0].finishedTick) return;
-    const id = window.setInterval(() => setLapTimeMs((t) => t + 100), 100);
-    return () => clearInterval(id);
-  }, [phase, frame?.cars[0].finishedTick]);
+  const clearTimers = () => {
+    timers.current.forEach((t) => window.clearTimeout(t));
+    timers.current = [];
+    if (raceRaf.current) cancelAnimationFrame(raceRaf.current);
+  };
 
-  async function onConnect() {
+  const refreshSeason = useCallback(async (who: string) => {
+    const [s, g] = await Promise.all([readSeason(who), readGlobalWins(who)]);
+    setSeason(s);
+    setWins(g);
+  }, []);
+
+  useEffect(() => {
+    if (!address) return;
+    void (async () => {
+      await refreshSeason(address);
+      const race = await readRace(address);
+      setActiveOnChain(!!race && race.status === "Active");
+    })();
+  }, [address, refreshSeason]);
+
+  const connect = async () => {
     setError("");
     try {
       const a = await connectWallet();
       setAddress(a);
-      await refreshBoard(a);
+      setPractice(false);
+      setStatus("Wallet connected.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Wallet connect failed");
+      setError(e instanceof Error ? e.message : "Could not connect wallet.");
     }
-  }
+  };
 
-  async function onDisconnect() {
-    await disconnectWallet();
-    setAddress(null);
-    setSeason(null);
-    setActiveRace(null);
-  }
-
-  async function fund() {
-    if (!address) return;
-    setBusy(true);
+  const disconnect = async () => {
     try {
-      await fetch(friendbotUrl(address));
-      setStatus("Friendbot funded your Testnet account.");
+      await disconnectWallet();
     } catch {
-      setError("Friendbot request failed.");
-    } finally {
-      setBusy(false);
+      /* ignore */
     }
-  }
+    setAddress(null);
+    setPractice(false);
+    setSeason(null);
+    setActiveOnChain(false);
+  };
 
-  function enterRace(race: Race) {
-    setSeed(race.seed);
-    setTeamId(race.team);
-    setPhase("racing");
+  const startLightsSequence = useCallback(() => {
+    clearTimers();
+    launched.current = false;
+    lightsOutAt.current = null;
+    setLitCount(0);
+    setLightsOut(false);
+    setReactionMs(null);
+    setJumped(false);
+    setRaceProgress(0);
     setResult(null);
-    setLog([]);
-    setFrame(null);
-    setStartInfo(null);
-    setLapTimeMs(0);
-    setStatus("Lights… wait for lights out, then Accel.");
-  }
+    setSubmitHash(null);
+    setMode("lights");
 
-  async function startRace() {
-    if (!address) return;
-    setBusy(true);
+    let delay = 700;
+    for (let i = 1; i <= 5; i++) {
+      const t = window.setTimeout(() => setLitCount(i), delay);
+      timers.current.push(t);
+      delay += 700;
+    }
+    const hold = 400 + Math.floor(Math.random() * 1600);
+    const out = window.setTimeout(() => {
+      setLightsOut(true);
+      setLitCount(0);
+      lightsOutAt.current = performance.now();
+    }, delay + hold);
+    timers.current.push(out);
+  }, []);
+
+  const beginRace = async (asPractice: boolean) => {
     setError("");
+    setBusy(true);
     try {
-      await unlockAudio();
+      if (asPractice) {
+        setPractice(true);
+        setAddress(null);
+        setSeed(BigInt(Math.floor(Math.random() * 1e15)) ^ BigInt(Date.now()));
+        setTxHash(null);
+        setStatus("Practice race armed.");
+        startLightsSequence();
+        return;
+      }
+      if (!address) throw new Error("Connect a Testnet wallet first.");
       const { hash, race } = await startRaceOnChain(address, teamId);
-      setLastHash(hash);
-      setActiveRace(race);
-      enterRace(race);
+      setSeed(BigInt(race.seed));
+      setTxHash(hash);
+      setActiveOnChain(true);
+      setPractice(false);
+      setStatus("Race started on-chain.");
+      startLightsSequence();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "start_race failed");
-      if (address) await refreshBoard(address);
+      setError(e instanceof Error ? e.message : "Start failed.");
     } finally {
       setBusy(false);
     }
-  }
+  };
 
-  function resumeRace() {
-    if (!activeRace) return;
-    void unlockAudio();
-    enterRace(activeRace);
-  }
-
-  async function abandonRace() {
+  const resumeActive = async () => {
     if (!address) return;
     setBusy(true);
     setError("");
     try {
-      const { hash } = await abandonRaceOnChain(address);
-      setLastHash(hash);
-      setActiveRace(null);
-      setPhase("lobby");
-      setSeed(null);
-      setStatus("Race abandoned. Slot free — or wait for short TTL to expire.");
+      const race = await readRace(address);
+      if (!race || race.status !== "Active") {
+        setActiveOnChain(false);
+        throw new Error("No active race to resume.");
+      }
+      setTeamId(race.team);
+      setSeed(BigInt(race.seed));
+      setPractice(false);
+      startLightsSequence();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "abandon_race failed");
+      setError(e instanceof Error ? e.message : "Resume failed.");
     } finally {
       setBusy(false);
     }
-  }
+  };
 
-  const onFrame = useCallback((f: RaceFrame, inputs: number[]) => {
-    setFrame(f);
-    setLog(inputs);
-  }, []);
-
-  const onFinish = useCallback((f: RaceFrame, inputs: number[]) => {
-    setFrame(f);
-    setLog(inputs);
-    setPhase("finished");
-    playFlag();
-    setStatus(`Finished P${f.playerPlace}. Submit to claim points.`);
-  }, []);
-
-  const onStartInfo = useCallback((info: StartInfo) => {
-    setStartInfo(info);
-    setStatus(info.jumped ? "JUMP START — penalty on submit." : `Reacción ${(info.reactionMs / 1000).toFixed(3)} s`);
-  }, []);
-
-  async function extendTtl() {
+  const abandon = async () => {
     if (!address) return;
     setBusy(true);
-    try {
-      const { hash } = await checkpointOnChain(address);
-      setLastHash(hash);
-      setStatus("Active race TTL extended.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "checkpoint failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function submit() {
-    if (!address || log.length < 2) return;
-    setBusy(true);
-    setPhase("submitting");
     setError("");
     try {
-      const { hash, result: r } = await submitRaceOnChain(address, log);
-      setLastHash(hash);
-      setResult(r);
-      setActiveRace(null);
-      await refreshBoard(address);
-      setStatus(`On-chain P${r.place} · ${r.points} pts`);
-      setPhase("finished");
+      await abandonRaceOnChain(address);
+      setActiveOnChain(false);
+      setMode("lobby");
+      clearTimers();
+      setStatus("Race abandoned.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "submit_race failed");
-      setPhase("finished");
+      setError(e instanceof Error ? e.message : "Abandon failed.");
     } finally {
       setBusy(false);
     }
-  }
+  };
 
-  function resetLobby() {
-    setPhase("lobby");
-    setSeed(null);
-    setFrame(null);
-    setLog([]);
-    setResult(null);
-    setStartInfo(null);
-    setStatus("");
-    if (address) void refreshBoard(address);
-  }
+  const finishRaceAnim = useCallback(
+    async (ms: number, wasJump: boolean) => {
+      setMode("racing");
+      const start = performance.now();
+      const duration = 3800;
+      const tick = (now: number) => {
+        const t = Math.min(1, (now - start) / duration);
+        setRaceProgress(t);
+        if (t < 1) {
+          raceRaf.current = requestAnimationFrame(tick);
+        } else {
+          void (async () => {
+            let final: RaceResult = {
+              place: buildGrid(seed, ms, wasJump).find((c) => c.isPlayer)?.place ?? 10,
+              points: buildGrid(seed, ms, wasJump).find((c) => c.isPlayer)?.points ?? 1,
+              reaction_ms: wasJump ? 0 : ms,
+              jumped: wasJump,
+              status: "Finished",
+            };
+            if (!practice && address) {
+              try {
+                setStatus("Submitting reaction…");
+                const { hash, result: onChain } = await submitReactionOnChain(address, wasJump ? 0 : ms);
+                final = onChain;
+                setSubmitHash(hash);
+                setActiveOnChain(false);
+                await refreshSeason(address);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Submit failed.");
+              }
+            }
+            setResult(final);
+            setMode("results");
+            setStatus(wasJump ? "Jump start." : `Reaction ${ms} ms.`);
+          })();
+        }
+      };
+      raceRaf.current = requestAnimationFrame(tick);
+    },
+    [address, practice, refreshSeason, seed],
+  );
 
-  const place = frame?.playerPlace ?? "—";
-  const lap = frame ? progressToLap(frame.cars[0]) : 1;
-  const spd = frame ? speedKmh(frame.cars[0].spd) : 0;
-  const reac =
-    startInfo == null ? "—" : startInfo.jumped ? "JUMP" : `${(startInfo.reactionMs / 1000).toFixed(3)}s`;
+  const onLaunch = useCallback(() => {
+    if (mode !== "lights" || launched.current) return;
+    if (!lightsOut) {
+      // jump start
+      launched.current = true;
+      clearTimers();
+      setJumped(true);
+      setReactionMs(0);
+      setLightsOut(true);
+      setLitCount(0);
+      void finishRaceAnim(0, true);
+      return;
+    }
+    const t0 = lightsOutAt.current ?? performance.now();
+    const ms = Math.max(0, Math.round(performance.now() - t0));
+    if (ms > 0 && ms < 100) {
+      setError("Impossible reaction (<100 ms) — try again.");
+      return;
+    }
+    launched.current = true;
+    setReactionMs(ms);
+    setJumped(false);
+    void finishRaceAnim(ms, false);
+  }, [finishRaceAnim, lightsOut, mode]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        onLaunch();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onLaunch]);
+
+  useEffect(() => () => clearTimers(), []);
+
+  const lightsPhase: LightsPhase =
+    mode === "lights" ? "lights" : mode === "racing" ? "racing" : mode === "results" ? "done" : "armed";
+
+  const tower = useMemo(() => {
+    if (reactionMs === null && !jumped) return [];
+    return buildGrid(seed, reactionMs ?? 0, jumped);
+  }, [seed, reactionMs, jumped]);
+
+  const team = teamById(teamId);
 
   return (
-    <main className="shell">
-      <div className="topbar">
-        <div>
-          <div className="f1-wordmark">
-            <span className="f1-mark">F1</span>
-            <span className="f1-sub">GRID POSITION</span>
-          </div>
-          <p className="tagline">Pixel Formula 1 on Stellar Testnet — lights out and away we go.</p>
+    <main className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-kicker">Pura Vida Arcade · Stellar Testnet</span>
+          <h1>F1 Lights Out</h1>
+          <p>Pick your team, watch the five red lights, launch on lights-out — reaction time ranks the drag to the line.</p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {!address ? (
-            <button className="btn btn-primary" onClick={onConnect}>Connect</button>
-          ) : (
+        <div className="wallet-row">
+          {address ? (
             <>
-              <span className="muted" style={{ alignSelf: "center", fontSize: "1rem" }}>
-                {address.slice(0, 4)}…{address.slice(-4)}
-              </span>
-              <button className="btn" onClick={fund} disabled={busy}>Friendbot</button>
-              <button className="btn" onClick={onDisconnect}>Disconnect</button>
+              <span className="addr">{address.slice(0, 4)}…{address.slice(-4)}</span>
+              <button className="btn ghost slim" type="button" onClick={() => void disconnect()}>
+                Disconnect
+              </button>
             </>
+          ) : (
+            <button className="btn" type="button" onClick={() => void connect()} disabled={busy}>
+              Connect wallet
+            </button>
           )}
+          <button className="btn ghost slim" type="button" onClick={() => void beginRace(true)} disabled={busy}>
+            Practice
+          </button>
         </div>
-      </div>
+      </header>
 
-      <div className="hud-bar">
-        <div className="hud-cell"><div className="label">POS</div><div className="value accent">P{place}</div></div>
-        <div className="hud-cell"><div className="label">LAP</div><div className="value">{lap}/{LAPS}</div></div>
-        <div className="hud-cell"><div className="label">TIME</div><div className="value">{(lapTimeMs / 1000).toFixed(1)}s</div></div>
-        <div className="hud-cell"><div className="label">REACT</div><div className="value ok">{reac}</div></div>
-        <div className="hud-cell"><div className="label">SPEED</div><div className="value">{spd}</div></div>
-        <div className="hud-cell"><div className="label">SEASON</div><div className="value">{season?.points ?? 0}pts</div></div>
-      </div>
-
-      <p className="muted" style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>
-        Contract{" "}
-        <a href={contractUrl} target="_blank" rel="noreferrer">
-          {CONTRACT_ID.slice(0, 8)}…{CONTRACT_ID.slice(-4)}
-        </a>
-        {season ? ` · wins ${season.wins} · best P${season.best_place < 99 ? season.best_place : "—"} · global ${wins}` : ""}
-      </p>
-
-      {error && <p className="err">{error}</p>}
-      {status && <p className="ok muted">{status}</p>}
-
-      {phase === "lobby" && activeRace && (
-        <section className="panel active-banner" style={{ marginBottom: 12 }}>
-          <h2>Active race</h2>
-          <p className="muted" style={{ marginTop: 0 }}>
-            Resume to keep the seed, or Abandon to free the slot. Finished / abandoned / expired races never block a new start.
-          </p>
-          <div className="row">
-            <button className="btn btn-primary" disabled={busy} onClick={resumeRace}>Resume race</button>
-            <button className="btn btn-danger" disabled={busy} onClick={abandonRace}>Abandon race</button>
-          </div>
-        </section>
-      )}
-
-      {phase === "lobby" && (
+      {mode === "lobby" && (
         <section className="panel">
-          <h2>Select team</h2>
+          <h2 className="section-title">Select team</h2>
           <div className="team-grid">
             {TEAMS.map((t) => (
               <button
                 key={t.id}
                 type="button"
-                className={`team-card ${teamId === t.id ? "selected" : ""}`}
+                className={`team-card${teamId === t.id ? " selected" : ""}`}
+                style={{ ["--team" as string]: t.primary }}
                 onClick={() => setTeamId(t.id)}
-                disabled={!!activeRace}
               >
-                <div className="swatch" style={{ background: `linear-gradient(90deg, ${t.primary}, ${t.secondary})` }} />
                 <div className="name">{t.name}</div>
-                <div className="short">{t.short}</div>
+                <div className="code">{t.short}</div>
+                <CarMini primary={t.primary} secondary={t.secondary} accent={t.accent} />
               </button>
             ))}
           </div>
-          <div className="row">
-            <p className="muted" style={{ margin: 0, fontSize: "1.05rem" }}>
-              Steer + throttle together. Release Accel to coast and slow down.
-            </p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button className="btn btn-primary" disabled={!address || busy || !!activeRace} onClick={startRace}>
-                Start race
-              </button>
-              <button
-                className="btn"
-                disabled={busy || !!activeRace}
-                onClick={async () => {
-                  try { await unlockAudio(); } catch { /* headless / autoplay */ }
-                  enterRace({
-                    player: address || "GLOCAL",
-                    seed: String(BigInt("0xC0FFEE") ^ BigInt(Date.now())),
-                    team: teamId,
-                    status: "Active",
-                    started_ledger: 0,
-                  });
-                  setStatus("Practice offline — physics only (not submitted on-chain).");
-                }}
-              >
-                Practice offline
-              </button>
-            </div>
+          <div className="actions">
+            <button className="btn" type="button" disabled={busy || !address} onClick={() => void beginRace(false)}>
+              Start race
+            </button>
+            {activeOnChain && (
+              <>
+                <button className="btn ghost" type="button" disabled={busy} onClick={() => void resumeActive()}>
+                  Resume
+                </button>
+                <button className="btn ghost" type="button" disabled={busy} onClick={() => void abandon()}>
+                  Abandon
+                </button>
+              </>
+            )}
           </div>
-        </section>
-      )}
-
-      {(phase === "racing" || phase === "finished" || phase === "submitting") && seed && (
-        <section>
-          <div className="canvas-frame">
-            <GameCanvas
-              seed={seed}
-              team={team}
-              armed={phase === "racing"}
-              onFrame={onFrame}
-              onFinish={onFinish}
-              onStartInfo={onStartInfo}
-              heldSteer={heldSteer}
-              heldThrottle={heldThrottle}
-            />
-          </div>
-          <div className="mobile-controls">
-            <button className="btn" onPointerDown={() => setHeldSteer(0)} onPointerUp={() => setHeldSteer(1)} onPointerLeave={() => setHeldSteer(1)}>◀</button>
-            <button className="btn" onPointerDown={() => setHeldThrottle(0)} onPointerUp={() => setHeldThrottle(1)} onPointerLeave={() => setHeldThrottle(1)}>Brake</button>
-            <button className="btn" onPointerDown={() => setHeldThrottle(2)} onPointerUp={() => setHeldThrottle(1)} onPointerLeave={() => setHeldThrottle(1)}>Accel</button>
-            <button className="btn" onPointerDown={() => setHeldSteer(2)} onPointerUp={() => setHeldSteer(1)} onPointerLeave={() => setHeldSteer(1)}>▶</button>
-          </div>
-          <div className="row">
-            <span className="muted" style={{ fontSize: "1rem" }}>
-              Inputs {Math.max(0, log.length - 1)} · {team.short}
-            </span>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {phase === "racing" && (
-                <>
-                  <button className="btn" disabled={busy} onClick={extendTtl}>Extend TTL</button>
-                  <button className="btn btn-danger" disabled={busy} onClick={abandonRace}>Abandon</button>
-                </>
-              )}
-              {phase === "finished" && !result && (
-                <button className="btn btn-primary" disabled={busy || log.length < 2} onClick={submit}>Submit race</button>
-              )}
-              {(phase === "finished" || phase === "submitting") && (
-                <button className="btn" disabled={busy} onClick={resetLobby}>New race</button>
-              )}
-            </div>
-          </div>
-
-          {(result || frame?.done) && (
-            <div className="panel" style={{ marginTop: 12 }}>
-              <h2>{result ? `Result — P${result.place}` : `Local — P${frame?.playerPlace}`}</h2>
-              <p className="muted" style={{ margin: 0 }}>
-                {result
-                  ? `${result.points} pts · reacción ${(result.reaction_ms / 1000).toFixed(3)}s${result.jumped ? " · JUMP" : ""}`
-                  : `Projected ${pointsForPlace(frame?.playerPlace ?? 10)} pts`}
-              </p>
-              {lastHash && result && (
-                <p className="muted">
-                  Tx <a href={txUrl(lastHash)} target="_blank" rel="noreferrer">{lastHash.slice(0, 12)}…</a>
-                </p>
-              )}
-              {frame && (
-                <ol className="podium-list">
-                  {frame.order.slice(0, 10).map((idx, i) => (
-                    <li key={idx} style={{ color: idx === 0 ? team.primary : undefined }}>
-                      <span>P{i + 1} {idx === 0 ? team.name : rivalTeam(team.id, idx).name}</span>
-                      <span>{idx === 0 ? "YOU" : rivalTeam(team.id, idx).short}</span>
-                    </li>
-                  ))}
-                </ol>
-              )}
+          <p className={`status-line${error ? " error" : ""}`}>{error || status || `Selected ${team.name}.`}</p>
+          {season && address && (
+            <div className="meta-grid">
+              <div className="stat">
+                <div className="label">Season pts</div>
+                <div className="value">{season.points}</div>
+              </div>
+              <div className="stat">
+                <div className="label">Best react</div>
+                <div className="value">
+                  {season.best_reaction_ms < 9999 ? `${season.best_reaction_ms} ms` : "—"}
+                </div>
+              </div>
+              <div className="stat">
+                <div className="label">Wins</div>
+                <div className="value">{season.wins}</div>
+              </div>
+              <div className="stat">
+                <div className="label">Global wins</div>
+                <div className="value">{wins}</div>
+              </div>
             </div>
           )}
         </section>
       )}
 
-      <footer className="muted" style={{ marginTop: "1.5rem", fontSize: "1rem" }}>
-        Short TTL on active races · long TTL on season points · Abandon frees a stuck race · educational F1-style arcade
+      {(mode === "lights" || mode === "racing" || mode === "results") && (
+        <section className="stage">
+          <LightsRace
+            seed={seed}
+            teamId={teamId}
+            phase={lightsPhase}
+            litCount={litCount}
+            lightsOut={lightsOut}
+            reactionMs={reactionMs}
+            jumped={jumped}
+            raceProgress={raceProgress}
+            onLaunch={onLaunch}
+          />
+          <p className={`status-line${error ? " error" : ""}`}>{error || status}</p>
+        </section>
+      )}
+
+      {mode === "results" && result && (
+        <section className="panel" style={{ marginTop: 18 }}>
+          <div className="banner">
+            {result.jumped
+              ? "Jump start — last on the road"
+              : `P${result.place} · ${result.reaction_ms} ms · +${result.points} pts`}
+          </div>
+          <h2 className="section-title" style={{ marginTop: 16 }}>
+            Timing tower
+          </h2>
+          <div className="tower">
+            <div className="tower-head">
+              <span>Pos</span>
+              <span>Driver</span>
+              <span>React</span>
+              <span>Pts</span>
+            </div>
+            {tower.map((c) => {
+              const t = c.isPlayer ? team : rivalTeam(teamId, c.index);
+              return (
+                <div key={c.index} className={`tower-row${c.isPlayer ? " you" : ""}`}>
+                  <span className="pos">{c.place}</span>
+                  <span className="driver">
+                    <span className="bar" style={{ ["--team" as string]: t.primary }} />
+                    {c.isPlayer ? "YOU" : t.short}
+                  </span>
+                  <span>{c.jumped ? "JUMP" : `${c.reactionMs} ms`}</span>
+                  <span>{c.points}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div className="actions">
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                clearTimers();
+                setMode("lobby");
+                setStatus("");
+                setError("");
+              }}
+            >
+              Back to garage
+            </button>
+            {(submitHash || txHash) && (
+              <a href={txUrl(submitHash || txHash!)} target="_blank" rel="noreferrer">
+                View tx
+              </a>
+            )}
+          </div>
+        </section>
+      )}
+
+      <footer className="footer">
+        Contract <a href={contractUrl}>{contractUrl.split("/").pop()}</a> · Oppia Pura Vida Arcade
       </footer>
     </main>
   );

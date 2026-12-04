@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CBTPZEHX2UYKXZY5GQMNC6ZIWPCJKI7ZVW5DVVO323NYRXZ3W7LCYJCH";
+  process.env.NEXT_PUBLIC_CONTRACT_ID || "CBLZ3YU7SZBZU2LTVZLEX2MC2ZJAQPU5TD72I63MGR43KLCFXSTQJPCU";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -31,8 +31,6 @@ export type Race = {
 export type RaceResult = {
   place: number;
   points: number;
-  ticks: number;
-  progress: number;
   reaction_ms: number;
   jumped: boolean;
   status: RaceStatus;
@@ -42,6 +40,7 @@ export type SeasonBoard = {
   points: number;
   wins: number;
   best_place: number;
+  best_reaction_ms: number;
   races: number;
   last_race_ledger: number;
 };
@@ -59,12 +58,9 @@ const ERRORS: Record<number, string> = {
   1: "You already have an active race — Resume it or Abandon it first.",
   2: "No active race — short TTL expired or you have not started.",
   3: "This race already finished or was abandoned.",
-  4: "Bad input in the race log.",
-  5: "Too many ticks (max 5000).",
-  6: "Input log is empty (need reaction + ticks).",
-  7: "Unknown team.",
-  8: "Impossible reaction time (under 0.100 s).",
-  9: "Impossible pace — laps need checkpoints and a real lap time.",
+  4: "Reaction too slow (max 8.000 s).",
+  5: "Unknown team.",
+  6: "Impossible reaction time (under 0.100 s).",
 };
 
 function textOf(err: unknown): string {
@@ -119,8 +115,6 @@ function mapResult(raw: Record<string, unknown>): RaceResult {
   return {
     place: Number(raw.place),
     points: Number(raw.points),
-    ticks: Number(raw.ticks),
-    progress: Number(raw.progress),
     reaction_ms: Number(raw.reaction_ms ?? 0),
     jumped: Boolean(raw.jumped),
     status: statusOf(raw.status),
@@ -180,14 +174,8 @@ export async function abandonRaceOnChain(who: string) {
   return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
 }
 
-export async function checkpointOnChain(who: string) {
-  const r = await send("checkpoint", [addr(who)], who);
-  return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
-}
-
-export async function submitRaceOnChain(who: string, inputs: number[]) {
-  const vec = xdr.ScVal.scvVec(inputs.map((m) => nativeToScVal(m, { type: "u32" })));
-  const r = await send("submit_race", [addr(who), vec], who);
+export async function submitReactionOnChain(who: string, reactionMs: number) {
+  const r = await send("submit_reaction", [addr(who), nativeToScVal(reactionMs, { type: "u32" })], who);
   return { hash: r.hash, result: mapResult(r.value as Record<string, unknown>) };
 }
 
@@ -206,11 +194,12 @@ export async function readSeason(who: string): Promise<SeasonBoard> {
       points: Number(raw.points ?? 0),
       wins: Number(raw.wins ?? 0),
       best_place: Number(raw.best_place ?? 99),
+      best_reaction_ms: Number(raw.best_reaction_ms ?? 9999),
       races: Number(raw.races ?? 0),
       last_race_ledger: Number(raw.last_race_ledger ?? 0),
     };
   } catch {
-    return { points: 0, wins: 0, best_place: 99, races: 0, last_race_ledger: 0 };
+    return { points: 0, wins: 0, best_place: 99, best_reaction_ms: 9999, races: 0, last_race_ledger: 0 };
   }
 }
 
