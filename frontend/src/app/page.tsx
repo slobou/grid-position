@@ -315,7 +315,7 @@ export default function Home() {
                 className="btn"
                 disabled={busy || !!activeRace}
                 onClick={async () => {
-                  await unlockAudio();
+                  try { await unlockAudio(); } catch { /* headless / autoplay */ }
                   enterRace({
                     player: address || "GLOCAL",
                     seed: String(BigInt("0xC0FFEE") ^ BigInt(Date.now())),
