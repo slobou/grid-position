@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
-import GameCanvas from "@/components/GameCanvas";
+import GameCanvas, { type StartInfo } from "@/components/GameCanvas";
 import { TEAMS, teamById, type Team } from "@/lib/teams";
 import {
   IN_ACCEL,
   IN_BRAKE,
-  IN_COAST,
   IN_LEFT,
   IN_RIGHT,
   LAPS,
@@ -16,15 +15,18 @@ import {
 } from "@/lib/sim";
 import {
   CONTRACT_ID,
+  abandonRaceOnChain,
   checkpointOnChain,
   contractUrl,
   friendbotUrl,
   listenPhase,
   readGlobalWins,
+  readRace,
   readSeason,
   startRaceOnChain,
   submitRaceOnChain,
   txUrl,
+  type Race,
   type RaceResult,
   type SeasonBoard,
 } from "@/lib/chain";
@@ -48,13 +50,17 @@ export default function Home() {
   const [wins, setWins] = useState(0);
   const [lastHash, setLastHash] = useState<string | null>(null);
   const [held, setHeld] = useState<number | null>(null);
+  const [activeRace, setActiveRace] = useState<Race | null>(null);
+  const [startInfo, setStartInfo] = useState<StartInfo | null>(null);
 
   const team: Team = useMemo(() => teamById(teamId), [teamId]);
 
   const refreshBoard = useCallback(async (who: string) => {
-    const [s, g] = await Promise.all([readSeason(who), readGlobalWins(who)]);
+    const [s, g, race] = await Promise.all([readSeason(who), readGlobalWins(who), readRace(who)]);
     setSeason(s);
     setWins(g);
+    if (race && race.status === "Active") setActiveRace(race);
+    else setActiveRace(null);
   }, []);
 
   useEffect(() => {
@@ -77,6 +83,7 @@ export default function Home() {
     await disconnectWallet();
     setAddress(null);
     setSeason(null);
+    setActiveRace(null);
   }
 
   async function fund() {
@@ -93,22 +100,54 @@ export default function Home() {
     }
   }
 
+  function enterRace(race: Race) {
+    setSeed(race.seed);
+    setTeamId(race.team);
+    setPhase("racing");
+    setResult(null);
+    setLog([]);
+    setFrame(null);
+    setStartInfo(null);
+    setStatus("Lights sequence… wait for lights out, then launch.");
+  }
+
   async function startRace() {
     if (!address) return;
     setBusy(true);
     setError("");
-    setResult(null);
-    setLog([]);
-    setFrame(null);
     try {
       await unlockAudio();
       const { hash, race } = await startRaceOnChain(address, teamId);
       setLastHash(hash);
-      setSeed(race.seed);
-      setPhase("racing");
-      setStatus("Race seeded on-chain. Drive!");
+      setActiveRace(race);
+      enterRace(race);
     } catch (e) {
       setError(e instanceof Error ? e.message : "start_race failed");
+      if (address) await refreshBoard(address);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function resumeRace() {
+    if (!activeRace) return;
+    void unlockAudio();
+    enterRace(activeRace);
+  }
+
+  async function abandonRace() {
+    if (!address) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { hash } = await abandonRaceOnChain(address);
+      setLastHash(hash);
+      setActiveRace(null);
+      setPhase("lobby");
+      setSeed(null);
+      setStatus("Race abandoned. Active slot freed — you can start a new one. (Active races also expire via short TTL.)");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "abandon_race failed");
     } finally {
       setBusy(false);
     }
@@ -124,7 +163,16 @@ export default function Home() {
     setLog(inputs);
     setPhase("finished");
     playFlag();
-    setStatus(`You finished P${f.playerPlace}. Submit the replay to claim points.`);
+    setStatus(`Finished P${f.playerPlace}. Submit the replay to claim points.`);
+  }, []);
+
+  const onStartInfo = useCallback((info: StartInfo) => {
+    setStartInfo(info);
+    setStatus(
+      info.jumped
+        ? "Jump start! Penalty applied on-chain when you submit."
+        : `Reacción ${(info.reactionMs / 1000).toFixed(3)} s — race on.`,
+    );
   }, []);
 
   async function extendTtl() {
@@ -142,7 +190,7 @@ export default function Home() {
   }
 
   async function submit() {
-    if (!address || log.length === 0) return;
+    if (!address || log.length < 2) return;
     setBusy(true);
     setPhase("submitting");
     setError("");
@@ -150,8 +198,12 @@ export default function Home() {
       const { hash, result: r } = await submitRaceOnChain(address, log);
       setLastHash(hash);
       setResult(r);
+      setActiveRace(null);
       await refreshBoard(address);
-      setStatus(`On-chain result: P${r.place} · ${r.points} pts`);
+      setStatus(
+        `On-chain: P${r.place} · ${r.points} pts · reacción ${(r.reaction_ms / 1000).toFixed(3)}s` +
+          (r.jumped ? " · JUMP START" : ""),
+      );
       setPhase("finished");
     } catch (e) {
       setError(e instanceof Error ? e.message : "submit_race failed");
@@ -167,19 +219,20 @@ export default function Home() {
     setFrame(null);
     setLog([]);
     setResult(null);
+    setStartInfo(null);
     setStatus("");
+    if (address) void refreshBoard(address);
   }
 
   return (
     <main className="shell">
-      <motion.header initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45 }}>
-        <p className="muted" style={{ marginBottom: 4 }}>
-          Pura Vida Arcade · Stellar Testnet
-        </p>
-        <h1 className="brand">Grid Position</h1>
+      <motion.header initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
+        <div className="f1-wordmark" aria-label="F1">
+          <span className="f1-mark">F1</span>
+          <span className="f1-sub">GRID POSITION</span>
+        </div>
         <p className="tagline">
-          Pick your scuderia, race a full grid on a top-down circuit, and your finishing place is the score — just like
-          real Formula racing.
+          Classic top-down Formula 1 — pick a team, wait for the lights, race a winding circuit, finish on place points.
         </p>
       </motion.header>
 
@@ -229,10 +282,30 @@ export default function Home() {
         </p>
       )}
 
+      {phase === "lobby" && activeRace && (
+        <section className="panel active-banner" style={{ marginTop: 12 }}>
+          <h2 className="display" style={{ margin: "0 0 0.4rem", fontSize: "1.25rem" }}>
+            Active race on-chain
+          </h2>
+          <p className="muted" style={{ margin: "0 0 0.75rem" }}>
+            Seed locked with short temporary TTL. Resume to keep racing, or Abandon to free the slot (finished /
+            abandoned / expired races never block a new start).
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn btn-primary" disabled={busy} onClick={resumeRace}>
+              Resume race
+            </button>
+            <button className="btn btn-danger" disabled={busy} onClick={abandonRace}>
+              Abandon race
+            </button>
+          </div>
+        </section>
+      )}
+
       {phase === "lobby" && (
         <section className="panel" style={{ marginTop: 12 }}>
           <h2 className="display" style={{ margin: "0 0 0.75rem", fontSize: "1.4rem" }}>
-            Choose scuderia
+            Choose team
           </h2>
           <div className="team-grid">
             {TEAMS.map((t) => (
@@ -241,6 +314,7 @@ export default function Home() {
                 type="button"
                 className={`team-card ${teamId === t.id ? "selected" : ""}`}
                 onClick={() => setTeamId(t.id)}
+                disabled={!!activeRace}
               >
                 <div
                   className="swatch"
@@ -257,9 +331,9 @@ export default function Home() {
           </div>
           <div className="hud-row" style={{ marginTop: "1rem" }}>
             <p className="muted" style={{ margin: 0 }}>
-              {LAPS} laps · 10-car grid · WASD / arrows · mobile buttons below the track
+              {LAPS} laps · 10-car grid · start lights · WASD / arrows
             </p>
-            <button className="btn btn-primary" disabled={!address || busy} onClick={startRace}>
+            <button className="btn btn-primary" disabled={!address || busy || !!activeRace} onClick={startRace}>
               Start race
             </button>
           </div>
@@ -271,9 +345,10 @@ export default function Home() {
           <GameCanvas
             seed={seed}
             team={team}
-            running={phase === "racing"}
+            armed={phase === "racing"}
             onFrame={onFrame}
             onFinish={onFinish}
+            onStartInfo={onStartInfo}
             heldInput={held}
           />
           <div className="mobile-controls">
@@ -313,23 +388,33 @@ export default function Home() {
 
           <div className="hud-row">
             <div className="muted">
+              {startInfo && (
+                <>
+                  {startInfo.jumped ? "Jump start" : `Reacción ${(startInfo.reactionMs / 1000).toFixed(3)} s`}
+                  {" · "}
+                </>
+              )}
               {frame ? (
                 <>
-                  Live P{frame.playerPlace} · lap {Math.min(LAPS, Math.floor(frame.cars[0].progress / 80) + 1)}/{LAPS} ·
-                  inputs {log.length}
+                  Live P{frame.playerPlace} · inputs {Math.max(0, log.length - 1)}
                 </>
               ) : (
-                "Warming tires…"
+                "On the grid…"
               )}
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {phase === "racing" && (
-                <button className="btn" disabled={busy} onClick={extendTtl}>
-                  Extend TTL
-                </button>
+                <>
+                  <button className="btn" disabled={busy} onClick={extendTtl}>
+                    Extend TTL
+                  </button>
+                  <button className="btn btn-danger" disabled={busy} onClick={abandonRace}>
+                    Abandon
+                  </button>
+                </>
               )}
               {phase === "finished" && !result && (
-                <button className="btn btn-primary" disabled={busy || log.length === 0} onClick={submit}>
+                <button className="btn btn-primary" disabled={busy || log.length < 2} onClick={submit}>
                   Submit race
                 </button>
               )}
@@ -344,35 +429,22 @@ export default function Home() {
           {(result || frame?.done) && (
             <div className="panel podium">
               <h2 className="display" style={{ margin: 0, fontSize: "1.35rem" }}>
-                {result ? `Official result — P${result.place}` : `Local finish — P${frame?.playerPlace}`}
+                {result ? `Official — P${result.place}` : `Local finish — P${frame?.playerPlace}`}
               </h2>
               <p className="muted" style={{ margin: 0 }}>
                 {result
-                  ? `${result.points} championship points · ${result.ticks} ticks · progress ${result.progress}`
-                  : `Projected ${pointsForPlace(frame?.playerPlace ?? 10)} pts — submit to lock on-chain`}
+                  ? `${result.points} pts · reacción ${(result.reaction_ms / 1000).toFixed(3)}s${result.jumped ? " · jump penalty" : ""}`
+                  : `Projected ${pointsForPlace(frame?.playerPlace ?? 10)} pts — submit to lock`}
               </p>
-              {frame && (
-                <ol style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }} className="muted">
-                  {frame.order.slice(0, 10).map((idx, i) => (
-                    <li key={idx} style={{ color: idx === 0 ? team.primary : undefined }}>
-                      P{i + 1} {idx === 0 ? team.name : `Rival ${idx}`}
-                      {idx === 0 ? " (you)" : ""}
-                    </li>
-                  ))}
-                </ol>
-              )}
             </div>
           )}
         </section>
       )}
 
       <footer className="muted" style={{ marginTop: "2rem", fontSize: "0.85rem" }}>
-        Active race uses short temporary TTL. Season points use long persistent TTL. Client drives; contract replays the
-        input log. No trademarked Formula 1 teams — scuderias are original.
+        Active race = short temporary TTL (expires alone). Season points = long persistent TTL. Abandon frees a stuck
+        active race. Educational F1-style build for Oppia Pura Vida Arcade.
       </footer>
-      {/* silence unused */}
-      {false && IN_COAST}
     </main>
   );
 }
-
