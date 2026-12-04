@@ -148,3 +148,4 @@ fn helpers_expose_constants() {
     assert_eq!(client.race_distance(), RACE_DIST);
     assert_eq!(client.grid_size(), GRID_SIZE);
 }
+
