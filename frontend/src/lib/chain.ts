@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CCAKLTBHE7EPZQTVSRM4JUE25TNMYQVJJH3S7P5BLBG2ZFUOQUSRYNGS";
+  process.env.NEXT_PUBLIC_CONTRACT_ID || "PLACEHOLDER_REDEPLOY";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -60,7 +60,7 @@ const ERRORS: Record<number, string> = {
   2: "No active race — short TTL expired or you have not started.",
   3: "This race already finished or was abandoned.",
   4: "Bad input in the race log.",
-  5: "Too many ticks (max 280).",
+  5: "Too many ticks (max 900).",
   6: "Input log is empty (need reaction + ticks).",
   7: "Unknown team.",
   8: "Impossible reaction time (under 0.100 s).",
