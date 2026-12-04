@@ -1,5 +1,8 @@
 # Grid Position
 
+**Live:** https://grid-position-six.vercel.app  
+**Repo:** https://github.com/slobou/grid-position  
+
 Top-down Formula-style race for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet.
 
 Pick an original scuderia, race a 10-car grid on a 2D circuit, and your **finishing place** is the result (P1 wins, F1-like points).
