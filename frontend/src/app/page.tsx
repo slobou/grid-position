@@ -56,7 +56,7 @@ function saveLocalBest(b: LocalBest) {
 function CarMini({ teamId }: { teamId: number }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
-    setSrc(pixelCarDataUrl(teamById(teamId), 3));
+    setSrc(pixelCarDataUrl(teamById(teamId), 2));
   }, [teamId]);
   if (!src) return <div className="team-car" aria-hidden />;
   return <img className="team-car" src={src} alt="" width={96} height={36} />;
@@ -106,6 +106,7 @@ export default function Home() {
   const [submitHash, setSubmitHash] = useState<string | null>(null);
 
   const lightsOutAt = useRef<number | null>(null);
+  const [clockStart, setClockStart] = useState<number | null>(null);
   const launched = useRef(false);
   const timers = useRef<number[]>([]);
   const raceRaf = useRef<number>(0);
@@ -180,6 +181,7 @@ export default function Home() {
     clearTimers();
     launched.current = false;
     lightsOutAt.current = null;
+    setClockStart(null);
     prevLit.current = 0;
     setLitCount(0);
     setLightsOut(false);
@@ -201,7 +203,9 @@ export default function Home() {
     const out = window.setTimeout(() => {
       setLightsOut(true);
       setLitCount(0);
-      lightsOutAt.current = performance.now();
+      const t0 = performance.now();
+      lightsOutAt.current = t0;
+      setClockStart(t0);
       playLightsOut();
       setFlash(1);
       const fade = window.setInterval(() => {
@@ -536,6 +540,7 @@ export default function Home() {
             jumped={jumped}
             raceProgress={mode === "results" ? 1 : raceProgress}
             flash={flash}
+            clockStart={clockStart}
             onLaunch={onLaunch}
           />
           <p className={`status-line${error ? " error" : ""}`} role="status">
