@@ -234,5 +234,5 @@ export function pointsForPlace(place: number): number {
 }
 
 export function speedKmh(spd: number): number {
-  return Math.round(spd * 9.5);
+  return Math.round((spd / MAX_SPEED) * 310);
 }

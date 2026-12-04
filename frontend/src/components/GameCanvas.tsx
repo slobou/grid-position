@@ -28,7 +28,7 @@ type Props = {
 
 type Phase = "lights" | "racing" | "done";
 
-const VIEW_SCALE = 2.15; // zoom into the world
+const VIEW_SCALE = 3.6; // tight follow — cars readable
 
 export default function GameCanvas({
   seed,
@@ -293,10 +293,10 @@ function drawWorld(
   drawGrandstand(ctx, 400, 40);
 
   const center = sampleCenter(140);
-  drawTireWalls(ctx, center, 30);
-  drawAsphaltRibbon(ctx, center, 24);
-  drawKerbs(ctx, center, 24);
-  drawEdge(ctx, center, 23);
+  drawTireWalls(ctx, center, 38);
+  drawAsphaltRibbon(ctx, center, 34);
+  drawKerbs(ctx, center, 34);
+  drawEdge(ctx, center, 33);
 
   // Trees with shadow
   const trees = [
@@ -424,16 +424,17 @@ function drawTireWalls(ctx: CanvasRenderingContext2D, pts: { x: number; y: numbe
 function drawTireStack(ctx: CanvasRenderingContext2D, x: number, y: number) {
   const cols = ["#1a1a1a", "#e10600", "#f5f5f5"];
   for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 2; col++) {
-      const px = Math.round(x + col * 6 - 3);
-      const py = Math.round(y - row * 5);
+    for (let col = 0; col < 3; col++) {
+      const px = Math.round(x + col * 7 - 7);
+      const py = Math.round(y - row * 6);
       ctx.fillStyle = cols[(row + col) % 3];
       ctx.beginPath();
-      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "#111";
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      ctx.fillStyle = "#333";
+      ctx.beginPath();
+      ctx.arc(px, py, 2, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 }
@@ -500,21 +501,21 @@ function drawCar(
   ctx.fillRect(-8, 4, 18, 4);
   // wheels
   ctx.fillStyle = "#111";
-  ctx.fillRect(-8, -7, 5, 4);
-  ctx.fillRect(4, -7, 5, 4);
-  ctx.fillRect(-8, 3, 5, 4);
-  ctx.fillRect(4, 3, 5, 4);
+  ctx.fillRect(-12, -10, 7, 5);
+  ctx.fillRect(6, -10, 7, 5);
+  ctx.fillRect(-12, 5, 7, 5);
+  ctx.fillRect(6, 5, 7, 5);
   // body (chunky)
   ctx.fillStyle = color;
-  ctx.fillRect(-9, -5, 18, 10);
+  ctx.fillRect(-13, -7, 26, 14);
   ctx.fillStyle = accent;
-  ctx.fillRect(5, -3, 7, 6);
+  ctx.fillRect(7, -4, 10, 8);
   ctx.fillStyle = "#cbd5e1";
-  ctx.fillRect(-3, -2, 5, 4);
+  ctx.fillRect(-4, -3, 7, 6);
   if (player) {
     ctx.strokeStyle = "#ffe066";
     ctx.lineWidth = 2;
-    ctx.strokeRect(-11, -8, 22, 16);
+    ctx.strokeRect(-15, -12, 30, 24);
   }
   ctx.restore();
 }
