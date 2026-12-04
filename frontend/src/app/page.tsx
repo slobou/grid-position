@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
 import LightsRace, { type LightsPhase } from "../components/LightsRace";
 import {
   abandonRaceOnChain,
@@ -18,38 +19,65 @@ import {
 import { JUMP_RANK_MS, buildGrid } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
+import { pixelCarDataUrl } from "../lib/pixelCars";
+import {
+  isMuted,
+  loadMutePreference,
+  playJump,
+  playLaunch,
+  playLightOn,
+  playLightsOut,
+  setMuted,
+  unlockAudio,
+} from "../lib/sound";
 
 type Mode = "lobby" | "lights" | "racing" | "results";
 
-function CarMini({ primary, secondary, accent }: { primary: string; secondary: string; accent: string }) {
-  return (
-    <svg className="team-car" viewBox="0 0 120 40" aria-hidden>
-      <ellipse cx="58" cy="34" rx="42" ry="5" fill="rgba(0,0,0,0.35)" />
-      <rect x="22" y="8" width="14" height="8" rx="3" fill="#111" />
-      <rect x="70" y="8" width="14" height="8" rx="3" fill="#111" />
-      <rect x="22" y="24" width="14" height="8" rx="3" fill="#111" />
-      <rect x="70" y="24" width="14" height="8" rx="3" fill="#111" />
-      <path d="M18 14 C14 14 12 18 12 20 C12 22 14 26 18 26 L78 27 C90 27 98 23 102 20 C98 17 90 13 78 13 Z" fill={primary} />
-      <path d="M20 18 H96 L98 20 L96 22 H20 Z" fill={secondary} opacity="0.9" />
-      <path d="M96 17 L112 19 L112 21 L96 23 Z" fill={primary} />
-      <rect x="108" y="10" width="6" height="20" fill={secondary} />
-      <rect x="106" y="8" width="10" height="3" fill={accent} />
-      <rect x="106" y="29" width="10" height="3" fill={accent} />
-      <rect x="10" y="10" width="6" height="20" fill={secondary} />
-      <rect x="8" y="8" width="10" height="3" fill={accent} />
-      <rect x="8" y="29" width="10" height="3" fill={accent} />
-      <ellipse cx="58" cy="20" rx="10" ry="7" fill="#050505" />
-      <path d="M50 21 Q58 12 66 21" stroke="#ddd" strokeWidth="2" fill="none" />
-      <path d="M52 22 L58 14 L64 22" stroke="#bbb" strokeWidth="1.4" fill="none" />
-    </svg>
-  );
+type LocalBest = { bestMs: number; bestPlace: number; races: number; points: number };
+
+function loadLocalBest(): LocalBest {
+  try {
+    const raw = localStorage.getItem("f1-local-best");
+    if (raw) return JSON.parse(raw) as LocalBest;
+  } catch {
+    /* ignore */
+  }
+  return { bestMs: 9999, bestPlace: 99, races: 0, points: 0 };
+}
+
+function saveLocalBest(b: LocalBest) {
+  try {
+    localStorage.setItem("f1-local-best", JSON.stringify(b));
+  } catch {
+    /* ignore */
+  }
+}
+
+function CarMini({ teamId }: { teamId: number }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    setSrc(pixelCarDataUrl(teamById(teamId), 3));
+  }, [teamId]);
+  if (!src) return <div className="team-car" aria-hidden />;
+  return <img className="team-car" src={src} alt="" width={96} height={36} />;
 }
 
 function gapLabel(ms: number, leaderMs: number, place: number, jumped: boolean): string {
   if (jumped) return "JUMP START";
   if (place === 1) return "LEADER";
-  const gap = Math.max(0, ms - leaderMs);
-  return `+${gap} ms`;
+  return `+${Math.max(0, ms - leaderMs)} ms`;
+}
+
+function CountUp({ value }: { value: number }) {
+  const mv = useMotionValue(0);
+  const spring = useSpring(mv, { stiffness: 90, damping: 18 });
+  const [display, setDisplay] = useState(0);
+  useEffect(() => {
+    mv.set(0);
+    mv.set(value);
+  }, [mv, value]);
+  useEffect(() => spring.on("change", (v) => setDisplay(Math.round(v))), [spring]);
+  return <span>{display}</span>;
 }
 
 export default function Home() {
@@ -64,12 +92,15 @@ export default function Home() {
   const [season, setSeason] = useState<SeasonBoard | null>(null);
   const [wins, setWins] = useState(0);
   const [activeOnChain, setActiveOnChain] = useState(false);
+  const [muted, setMutedUi] = useState(true);
+  const [localBest, setLocalBest] = useState<LocalBest>({ bestMs: 9999, bestPlace: 99, races: 0, points: 0 });
 
   const [litCount, setLitCount] = useState(0);
   const [lightsOut, setLightsOut] = useState(false);
   const [reactionMs, setReactionMs] = useState<number | null>(null);
   const [jumped, setJumped] = useState(false);
   const [raceProgress, setRaceProgress] = useState(0);
+  const [flash, setFlash] = useState(0);
   const [result, setResult] = useState<RaceResult | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [submitHash, setSubmitHash] = useState<string | null>(null);
@@ -78,11 +109,19 @@ export default function Home() {
   const launched = useRef(false);
   const timers = useRef<number[]>([]);
   const raceRaf = useRef<number>(0);
+  const prevLit = useRef(0);
 
   useEffect(() => {
     listenPhase(setStatus);
+    setMutedUi(loadMutePreference());
+    setLocalBest(loadLocalBest());
     return () => listenPhase(null);
   }, []);
+
+  useEffect(() => {
+    if (litCount > prevLit.current) playLightOn();
+    prevLit.current = litCount;
+  }, [litCount]);
 
   const clearTimers = () => {
     timers.current.forEach((t) => window.clearTimeout(t));
@@ -105,9 +144,17 @@ export default function Home() {
     })();
   }, [address, refreshSeason]);
 
+  const toggleMute = async () => {
+    await unlockAudio();
+    const next = !isMuted();
+    setMuted(next);
+    setMutedUi(next);
+  };
+
   const connect = async () => {
     setError("");
     try {
+      await unlockAudio();
       const a = await connectWallet();
       setAddress(a);
       setPractice(false);
@@ -133,11 +180,13 @@ export default function Home() {
     clearTimers();
     launched.current = false;
     lightsOutAt.current = null;
+    prevLit.current = 0;
     setLitCount(0);
     setLightsOut(false);
     setReactionMs(null);
     setJumped(false);
     setRaceProgress(0);
+    setFlash(0);
     setResult(null);
     setSubmitHash(null);
     setMode("lights");
@@ -153,6 +202,19 @@ export default function Home() {
       setLightsOut(true);
       setLitCount(0);
       lightsOutAt.current = performance.now();
+      playLightsOut();
+      setFlash(1);
+      const fade = window.setInterval(() => {
+        setFlash((f) => {
+          const n = f - 0.08;
+          if (n <= 0) {
+            window.clearInterval(fade);
+            return 0;
+          }
+          return n;
+        });
+      }, 30);
+      timers.current.push(fade as unknown as number);
     }, delay + hold);
     timers.current.push(out);
   }, []);
@@ -161,6 +223,7 @@ export default function Home() {
     setError("");
     setBusy(true);
     try {
+      await unlockAudio();
       if (asPractice || !address) {
         setPractice(true);
         setSeed(BigInt(Math.floor(Math.random() * 1e15)) ^ BigInt(Date.now()));
@@ -221,6 +284,19 @@ export default function Home() {
     }
   };
 
+  const recordLocal = (place: number, ms: number, points: number, wasJump: boolean) => {
+    setLocalBest((prev) => {
+      const next: LocalBest = {
+        races: prev.races + 1,
+        points: prev.points + points,
+        bestPlace: Math.min(prev.bestPlace, place),
+        bestMs: wasJump ? prev.bestMs : Math.min(prev.bestMs, ms || 9999),
+      };
+      saveLocalBest(next);
+      return next;
+    });
+  };
+
   const finishRaceAnim = useCallback(
     async (ms: number, wasJump: boolean) => {
       setMode("racing");
@@ -232,7 +308,7 @@ export default function Home() {
         if (t < 1) {
           raceRaf.current = requestAnimationFrame(tick);
         } else {
-          setRaceProgress(1); // freeze final ranked frame
+          setRaceProgress(1);
           void (async () => {
             const grid = buildGrid(seed, ms, wasJump);
             const me = grid.find((c) => c.isPlayer);
@@ -255,6 +331,7 @@ export default function Home() {
                 setError(e instanceof Error ? e.message : "Submit failed.");
               }
             }
+            recordLocal(final.place, final.reaction_ms, final.points, wasJump);
             setResult(final);
             setMode("results");
             setStatus(wasJump ? "Jump start." : `Reaction ${ms} ms.`);
@@ -275,6 +352,7 @@ export default function Home() {
       setReactionMs(0);
       setLightsOut(true);
       setLitCount(0);
+      playJump();
       void finishRaceAnim(0, true);
       return;
     }
@@ -287,6 +365,7 @@ export default function Home() {
     launched.current = true;
     setReactionMs(ms);
     setJumped(false);
+    playLaunch();
     void finishRaceAnim(ms, false);
   }, [finishRaceAnim, lightsOut, mode]);
 
@@ -327,6 +406,15 @@ export default function Home() {
           <p>Pick your team, watch the five red lights, launch on lights-out — reaction time ranks the drag to the line.</p>
         </div>
         <div className="wallet-row">
+          <button
+            className="btn ghost slim"
+            type="button"
+            onClick={() => void toggleMute()}
+            aria-pressed={muted}
+            aria-label={muted ? "Unmute sound" : "Mute sound"}
+          >
+            {muted ? "Sound off" : "Sound on"}
+          </button>
           {address ? (
             <>
               <span className="addr">{address.slice(0, 4)}…{address.slice(-4)}</span>
@@ -342,74 +430,99 @@ export default function Home() {
         </div>
       </header>
 
-      {mode === "lobby" && (
-        <section className="panel">
-          <h2 className="section-title">Select team</h2>
-          <div className="team-grid">
-            {TEAMS.map((t) => (
+      <AnimatePresence mode="wait">
+        {mode === "lobby" && (
+          <motion.section
+            key="lobby"
+            className="panel"
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <h2 className="section-title">Select team</h2>
+            <div className="team-grid" role="listbox" aria-label="F1 teams">
+              {TEAMS.map((t, i) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="option"
+                  aria-selected={teamId === t.id}
+                  className={`team-card${teamId === t.id ? " selected" : ""}`}
+                  style={{ ["--team" as string]: t.primary, ["--i" as string]: i }}
+                  onClick={() => setTeamId(t.id)}
+                >
+                  <div className="name">{t.name}</div>
+                  <div className="code">{t.short}</div>
+                  <CarMini teamId={t.id} />
+                </button>
+              ))}
+            </div>
+            <div className="actions">
               <button
-                key={t.id}
+                className="btn"
                 type="button"
-                className={`team-card${teamId === t.id ? " selected" : ""}`}
-                style={{ ["--team" as string]: t.primary }}
-                onClick={() => setTeamId(t.id)}
+                disabled={busy}
+                onClick={() => void beginRace(!!address ? false : true)}
               >
-                <div className="name">{t.name}</div>
-                <div className="code">{t.short}</div>
-                <CarMini primary={t.primary} secondary={t.secondary} accent={t.accent} />
+                Start race
               </button>
-            ))}
-          </div>
-          <div className="actions">
-            <button
-              className="btn"
-              type="button"
-              disabled={busy}
-              onClick={() => void beginRace(!!address ? false : true)}
-            >
-              Start race
-            </button>
-            <button className="btn ghost" type="button" onClick={() => void beginRace(true)} disabled={busy}>
-              Practice
-            </button>
-            {activeOnChain && (
-              <>
-                <button className="btn ghost" type="button" disabled={busy} onClick={() => void resumeActive()}>
-                  Resume
-                </button>
-                <button className="btn ghost" type="button" disabled={busy} onClick={() => void abandon()}>
-                  Abandon
-                </button>
-              </>
-            )}
-          </div>
-          <p className={`status-line${error ? " error" : ""}`}>
-            {error || status || `Selected ${team.name}.${address ? "" : " Start race runs Practice without a wallet."}`}
-          </p>
-          {season && address && (
+              <button className="btn ghost" type="button" onClick={() => void beginRace(true)} disabled={busy}>
+                Practice
+              </button>
+              {activeOnChain && (
+                <>
+                  <button className="btn ghost" type="button" disabled={busy} onClick={() => void resumeActive()}>
+                    Resume
+                  </button>
+                  <button className="btn ghost" type="button" disabled={busy} onClick={() => void abandon()}>
+                    Abandon
+                  </button>
+                </>
+              )}
+            </div>
+            <p className={`status-line${error ? " error" : ""}`} role="status">
+              {error || status || `Selected ${team.name}.${address ? "" : " Start race runs Practice without a wallet."}`}
+            </p>
             <div className="meta-grid">
               <div className="stat">
-                <div className="label">Season pts</div>
-                <div className="value">{season.points}</div>
+                <div className="label">Personal best</div>
+                <div className="value">{localBest.bestMs < 9999 ? `${localBest.bestMs} ms` : "—"}</div>
               </div>
               <div className="stat">
-                <div className="label">Best react</div>
-                <div className="value">
-                  {season.best_reaction_ms < 9999 ? `${season.best_reaction_ms} ms` : "—"}
-                </div>
+                <div className="label">Local races</div>
+                <div className="value">{localBest.races}</div>
               </div>
               <div className="stat">
-                <div className="label">Wins</div>
-                <div className="value">{season.wins}</div>
+                <div className="label">Local pts</div>
+                <div className="value">{localBest.points}</div>
               </div>
-              <div className="stat">
-                <div className="label">Global wins</div>
-                <div className="value">{wins}</div>
-              </div>
+              {season && address ? (
+                <>
+                  <div className="stat">
+                    <div className="label">Season pts</div>
+                    <div className="value">{season.points}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="label">On-chain best</div>
+                    <div className="value">
+                      {season.best_reaction_ms < 9999 ? `${season.best_reaction_ms} ms` : "—"}
+                    </div>
+                  </div>
+                  <div className="stat">
+                    <div className="label">Wins</div>
+                    <div className="value">{season.wins}</div>
+                  </div>
+                  <div className="stat">
+                    <div className="label">Global wins</div>
+                    <div className="value">{wins}</div>
+                  </div>
+                </>
+              ) : null}
             </div>
-          )}
-        </section>
-      )}
+          </motion.section>
+        )}
+      </AnimatePresence>
 
       {(mode === "lights" || mode === "racing" || mode === "results") && (
         <section className="stage">
@@ -422,34 +535,53 @@ export default function Home() {
             reactionMs={reactionMs}
             jumped={jumped}
             raceProgress={mode === "results" ? 1 : raceProgress}
+            flash={flash}
             onLaunch={onLaunch}
           />
-          <p className={`status-line${error ? " error" : ""}`}>{error || status}</p>
+          <p className={`status-line${error ? " error" : ""}`} role="status">
+            {error || status}
+          </p>
         </section>
       )}
 
       {mode === "results" && result && (
-        <section className="panel" style={{ marginTop: 18 }}>
+        <motion.section
+          className="panel"
+          style={{ marginTop: 18 }}
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+        >
           <div className="banner">
             {result.jumped
               ? "Jump start — last on the road"
-              : `P${result.place} · ${result.reaction_ms} ms · +${result.points} pts`}
+              : (
+                <>
+                  P{result.place} · {result.reaction_ms} ms · +
+                  <CountUp value={result.points} /> pts
+                </>
+              )}
           </div>
           <h2 className="section-title" style={{ marginTop: 16 }}>
             Timing tower
           </h2>
-          <div className="tower">
-            <div className="tower-head">
+          <div className="tower" role="table" aria-label="Race results">
+            <div className="tower-head" role="row">
               <span>Pos</span>
               <span>Driver</span>
               <span>React</span>
               <span>Gap</span>
               <span>Pts</span>
             </div>
-            {tower.map((c) => {
+            {tower.map((c, i) => {
               const t = c.isPlayer ? team : rivalTeam(teamId, c.index);
               return (
-                <div key={c.index} className={`tower-row${c.isPlayer ? " you" : ""}`}>
+                <div
+                  key={c.index}
+                  className={`tower-row${c.isPlayer ? " you" : ""}`}
+                  style={{ ["--i" as string]: i }}
+                  role="row"
+                >
                   <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
                     {c.place}
                   </span>
@@ -490,11 +622,14 @@ export default function Home() {
               </a>
             )}
           </div>
-        </section>
+        </motion.section>
       )}
 
       <footer className="footer">
-        Contract <a href={contractUrl}>{contractUrl.split("/").pop()}</a> · Oppia Pura Vida Arcade
+        <span>
+          Contract <a href={contractUrl}>{contractUrl.split("/").pop()}</a> · Oppia Pura Vida Arcade
+        </span>
+        <span className="sr-only">Use Space or tap the track to launch after lights out.</span>
       </footer>
     </main>
   );
