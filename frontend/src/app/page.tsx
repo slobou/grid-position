@@ -215,7 +215,7 @@ export default function Home() {
     async (ms: number, wasJump: boolean) => {
       setMode("racing");
       const start = performance.now();
-      const duration = 3800;
+      const duration = 4500;
       const tick = (now: number) => {
         const t = Math.min(1, (now - start) / duration);
         setRaceProgress(t);

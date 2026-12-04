@@ -301,10 +301,11 @@ export default function LightsRace({
       // slower reaction → later launch → less progress for same raceT
       let launch = 0;
       if (phase === "racing" || phase === "done") {
-        const react = car.jumped ? 0.95 : Math.min(0.85, (car.reactionMs || 200) / 900);
-        launch = Math.max(0, (raceT - react * 0.25) / (1 - react * 0.25));
-        launch = easeOutCubic(Math.min(1, Math.max(0, launch)));
-        if (car.jumped) launch *= 0.55; // jump start stalls
+        // Stagger launch by reaction; keep field spread through most of the drag.
+        const reactDelay = car.jumped ? 0.55 : Math.min(0.45, (car.reactionMs || 200) / 1200);
+        const local = (raceT - reactDelay) / Math.max(0.2, 1 - reactDelay);
+        launch = easeOutCubic(Math.min(1, Math.max(0, local)));
+        if (car.jumped) launch *= 0.42;
       }
       const x = startX + (finishX - startX) * launch;
       const y = 178 + lane * 30;
