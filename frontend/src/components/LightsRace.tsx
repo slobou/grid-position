@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { rivalTeam, teamById, type Team } from "../lib/teams";
 import { JUMP_RANK_MS, buildGrid, type GridCar } from "../lib/rank";
+import { getPixelCar, PIXEL_CAR_H, PIXEL_CAR_W } from "../lib/pixelCars";
 
 export type LightsPhase = "armed" | "lights" | "racing" | "done";
 
@@ -15,6 +16,7 @@ type Props = {
   reactionMs: number | null;
   jumped: boolean;
   raceProgress: number;
+  flash: number; // 0..1 lights-out flash
   onLaunch: () => void;
 };
 
@@ -34,170 +36,12 @@ function effectiveMs(car: GridCar): number {
   return car.reactionMs || JUMP_RANK_MS;
 }
 
-/** Final nose-x so ranked gaps stay visible after freeze. */
 function finalX(car: GridCar, leaderMs: number): number {
   const gap = Math.min(210, Math.max(0, (effectiveMs(car) - leaderMs) * 0.32));
   return FINISH_X - gap - (car.place - 1) * 14;
 }
 
-function drawCar(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  team: Team,
-  scale: number,
-  smoke: number,
-  blur: number,
-  highlight: boolean,
-) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale, scale);
-
-  // ground shadow
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.beginPath();
-  ctx.ellipse(2, 14, 34, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (blur > 0.04) {
-    ctx.globalAlpha = 0.22;
-    for (let i = 1; i <= 4; i++) {
-      const g = ctx.createLinearGradient(-40 - i * 14 * blur, 0, -10, 0);
-      g.addColorStop(0, "transparent");
-      g.addColorStop(1, team.primary);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(-16 * i * blur, 0, 20, 7, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  if (smoke > 0.02) {
-    for (let i = 0; i < 5; i++) {
-      ctx.globalAlpha = smoke * (0.5 - i * 0.07);
-      ctx.fillStyle = i % 2 ? "#d8d8d8" : "#a8a8a8";
-      ctx.beginPath();
-      ctx.ellipse(-34 - i * 11 - smoke * 18, (i % 2 ? -7 : 7) * smoke, 11 + smoke * 7, 6 + smoke * 3, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  if (highlight) {
-    ctx.shadowColor = "rgba(255,255,255,0.55)";
-    ctx.shadowBlur = 16;
-  }
-
-  // rounded tires
-  const tire = (tx: number, ty: number) => {
-    ctx.fillStyle = "#0c0c0c";
-    ctx.beginPath();
-    ctx.roundRect(tx, ty, 13, 8, 3);
-    ctx.fill();
-    ctx.fillStyle = "#333";
-    ctx.fillRect(tx + 3, ty + 2, 7, 4);
-  };
-  tire(-24, -17);
-  tire(8, -17);
-  tire(-24, 9);
-  tire(8, 9);
-
-  // rear wing + endplates
-  ctx.fillStyle = team.secondary;
-  ctx.fillRect(-38, -15, 6, 30);
-  ctx.fillStyle = team.accent;
-  ctx.fillRect(-40, -17, 10, 3);
-  ctx.fillRect(-40, 14, 10, 3);
-  ctx.fillStyle = team.primary;
-  ctx.fillRect(-37, -4, 4, 8);
-
-  // body / sidepods with shading
-  const body = ctx.createLinearGradient(0, -12, 0, 12);
-  body.addColorStop(0, team.secondary);
-  body.addColorStop(0.35, team.primary);
-  body.addColorStop(0.65, team.primary);
-  body.addColorStop(1, team.accent);
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  ctx.moveTo(-30, -9);
-  ctx.bezierCurveTo(-34, -9, -36, -4, -36, 0);
-  ctx.bezierCurveTo(-36, 4, -34, 9, -30, 9);
-  ctx.lineTo(10, 10);
-  ctx.bezierCurveTo(22, 10, 28, 5, 30, 0);
-  ctx.bezierCurveTo(28, -5, 22, -10, 10, -10);
-  ctx.closePath();
-  ctx.fill();
-
-  // livery stripe
-  ctx.fillStyle = team.secondary;
-  ctx.globalAlpha = 0.9;
-  ctx.beginPath();
-  ctx.moveTo(-28, -2);
-  ctx.lineTo(26, -2);
-  ctx.lineTo(28, 2);
-  ctx.lineTo(-28, 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // tapered nose
-  const nose = ctx.createLinearGradient(28, 0, 48, 0);
-  nose.addColorStop(0, team.primary);
-  nose.addColorStop(1, team.secondary);
-  ctx.fillStyle = nose;
-  ctx.beginPath();
-  ctx.moveTo(26, -5);
-  ctx.quadraticCurveTo(40, -3, 48, -1.2);
-  ctx.lineTo(48, 1.2);
-  ctx.quadraticCurveTo(40, 3, 26, 5);
-  ctx.closePath();
-  ctx.fill();
-
-  // front wing + endplates
-  ctx.fillStyle = team.secondary;
-  ctx.fillRect(44, -16, 5, 32);
-  ctx.fillStyle = team.accent;
-  ctx.fillRect(42, -18, 9, 3);
-  ctx.fillRect(42, 15, 9, 3);
-  ctx.fillStyle = team.primary;
-  ctx.fillRect(45, -3, 3, 6);
-
-  // cockpit + halo
-  ctx.shadowBlur = highlight ? 16 : 0;
-  ctx.fillStyle = "#050505";
-  ctx.beginPath();
-  ctx.ellipse(4, 0, 9, 6.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#e8e8e8";
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.arc(4, 1, 8, Math.PI * 1.05, Math.PI * 1.95);
-  ctx.stroke();
-  // halo pillars
-  ctx.strokeStyle = "#c0c0c0";
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(-2, 2);
-  ctx.lineTo(4, -6);
-  ctx.lineTo(10, 2);
-  ctx.stroke();
-
-  // highlight sheen
-  ctx.globalAlpha = 0.22;
-  ctx.fillStyle = "#ffffff";
-  ctx.beginPath();
-  ctx.ellipse(2, -6, 18, 3, -0.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  ctx.shadowBlur = 0;
-  ctx.restore();
-}
-
 function drawGrandstand(ctx: CanvasRenderingContext2D) {
-  // roof canopy
   const roof = ctx.createLinearGradient(0, 0, 0, 28);
   roof.addColorStop(0, "#1c222c");
   roof.addColorStop(1, "#0a0d12");
@@ -206,40 +50,27 @@ function drawGrandstand(ctx: CanvasRenderingContext2D) {
   ctx.fillStyle = "#e10600";
   ctx.fillRect(0, 26, W, 3);
 
-  // tiered seating
   for (let tier = 0; tier < 4; tier++) {
     const y = 30 + tier * 18;
     const shade = 28 + tier * 8;
     ctx.fillStyle = `rgb(${shade},${shade + 4},${shade + 10})`;
     ctx.fillRect(0, y, W, 18);
-    // seat rows
     ctx.fillStyle = `rgba(0,0,0,${0.15 + tier * 0.05})`;
     for (let x = 8; x < W; x += 14) {
       ctx.fillRect(x, y + 4, 10, 3);
       ctx.fillRect(x, y + 11, 10, 3);
     }
-    // crowd texture (people blobs, not random noise)
     for (let x = 6; x < W - 6; x += 7) {
       const h = 5 + ((x * 13 + tier * 17) % 5);
-      const r = (x * 37 + tier * 91) % 255;
-      const g = (x * 19 + tier * 41) % 180;
-      const b = (x * 7 + tier * 13) % 200;
-      if ((x + tier) % 9 === 0) {
-        ctx.fillStyle = "#e10600";
-      } else if ((x + tier) % 5 === 0) {
-        ctx.fillStyle = "#f0f0f0";
-      } else {
-        ctx.fillStyle = `rgb(${60 + (r % 80)},${50 + (g % 60)},${70 + (b % 70)})`;
-      }
+      if ((x + tier) % 9 === 0) ctx.fillStyle = "#e10600";
+      else if ((x + tier) % 5 === 0) ctx.fillStyle = "#f0f0f0";
+      else ctx.fillStyle = `rgb(${70 + ((x * 37) % 70)},${55 + ((x * 19) % 50)},${75 + ((x * 7) % 60)})`;
       ctx.fillRect(x, y + 18 - h - 2, 4, h);
     }
   }
 
-  // glass / fascia
   ctx.fillStyle = "rgba(180,200,220,0.08)";
   ctx.fillRect(0, 100, W, 14);
-
-  // sponsor boards
   const boards = [
     { c: "#e10600", t: "PURA VIDA" },
     { c: "#1e41ff", t: "STELLAR" },
@@ -259,21 +90,24 @@ function drawGrandstand(ctx: CanvasRenderingContext2D) {
   ctx.textAlign = "left";
 }
 
-function drawGantry(ctx: CanvasRenderingContext2D, litCount: number, lightsOut: boolean, cx: number, cy: number) {
+function drawGantry(
+  ctx: CanvasRenderingContext2D,
+  litCount: number,
+  lightsOut: boolean,
+  cx: number,
+  cy: number,
+  pulse: number,
+) {
   ctx.save();
   ctx.translate(cx, cy);
-
-  // poles
   ctx.fillStyle = "#3a424e";
   ctx.fillRect(-118, 8, 14, 48);
   ctx.fillRect(104, 8, 14, 48);
-  // crossbeam
   const beam = ctx.createLinearGradient(0, -50, 0, 10);
   beam.addColorStop(0, "#4a5564");
   beam.addColorStop(1, "#1a1f28");
   ctx.fillStyle = beam;
   ctx.fillRect(-130, -12, 260, 22);
-  // light housing
   ctx.fillStyle = "#0d1016";
   ctx.beginPath();
   ctx.roundRect(-108, -48, 216, 40, 6);
@@ -285,19 +119,19 @@ function drawGantry(ctx: CanvasRenderingContext2D, litCount: number, lightsOut: 
   for (let i = 0; i < 5; i++) {
     const lx = -72 + i * 36;
     const on = !lightsOut && i < litCount;
-    // bezel
     ctx.fillStyle = "#2a1010";
     ctx.beginPath();
     ctx.arc(lx, -28, 14, 0, Math.PI * 2);
     ctx.fill();
     if (on) {
-      const glow = ctx.createRadialGradient(lx, -28, 2, lx, -28, 28);
+      const pulseR = 26 + pulse * 6;
+      const glow = ctx.createRadialGradient(lx, -28, 2, lx, -28, pulseR);
       glow.addColorStop(0, "rgba(255,120,120,0.95)");
-      glow.addColorStop(0.35, "rgba(225,6,0,0.75)");
+      glow.addColorStop(0.35, `rgba(225,6,0,${0.7 + pulse * 0.2})`);
       glow.addColorStop(1, "rgba(225,6,0,0)");
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(lx, -28, 28, 0, Math.PI * 2);
+      ctx.arc(lx, -28, pulseR, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = "#ff2a2a";
       ctx.beginPath();
@@ -314,19 +148,14 @@ function drawGantry(ctx: CanvasRenderingContext2D, litCount: number, lightsOut: 
       ctx.fill();
     }
   }
-
   ctx.restore();
 }
 
 function drawTrack(ctx: CanvasRenderingContext2D) {
   const top = 148;
   const bot = 500;
-
-  // runoff
   ctx.fillStyle = "#1a1e26";
   ctx.fillRect(0, top - 8, W, bot - top + 16);
-
-  // asphalt with noise texture
   ctx.fillStyle = "#2c323c";
   ctx.fillRect(0, top, W, bot - top);
   for (let i = 0; i < 900; i++) {
@@ -335,22 +164,17 @@ function drawTrack(ctx: CanvasRenderingContext2D) {
     ctx.fillStyle = i % 3 === 0 ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.05)";
     ctx.fillRect(x, y, 2, 2);
   }
-
-  // pit wall / barrier
   ctx.fillStyle = "#c8ccd4";
   ctx.fillRect(0, top - 10, W, 6);
   ctx.fillStyle = "#e10600";
   for (let x = 0; x < W; x += 28) ctx.fillRect(x, top - 10, 14, 6);
   ctx.fillStyle = "#0a0a0a";
   ctx.fillRect(0, top - 14, W, 4);
-
-  // bottom barrier
   ctx.fillStyle = "#c8ccd4";
   ctx.fillRect(0, bot, W, 6);
   ctx.fillStyle = "#e10600";
   for (let x = 0; x < W; x += 28) ctx.fillRect(x, bot, 14, 6);
 
-  // lane guides (subtle)
   ctx.strokeStyle = "rgba(255,255,255,0.06)";
   ctx.lineWidth = 1;
   for (let i = 0; i < 10; i++) {
@@ -360,8 +184,6 @@ function drawTrack(ctx: CanvasRenderingContext2D) {
     ctx.lineTo(W - 40, y);
     ctx.stroke();
   }
-
-  // grid slot boxes
   ctx.strokeStyle = "rgba(255,255,255,0.55)";
   ctx.lineWidth = 2;
   for (let i = 0; i < 10; i++) {
@@ -370,12 +192,8 @@ function drawTrack(ctx: CanvasRenderingContext2D) {
     ctx.fillStyle = "rgba(255,255,255,0.08)";
     ctx.fillRect(70, y, 18, 24);
   }
-
-  // start line
   ctx.fillStyle = "rgba(255,255,255,0.7)";
   ctx.fillRect(148, top + 4, 3, bot - top - 8);
-
-  // finish chequer
   const fx = W - 86;
   for (let row = 0; row < 18; row++) {
     for (let col = 0; col < 5; col++) {
@@ -394,105 +212,139 @@ export default function LightsRace({
   reactionMs,
   jumped,
   raceProgress,
+  flash,
   onLaunch,
 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const pulseRef = useRef(0);
 
   useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    let raf = 0;
+    const loop = () => {
+      pulseRef.current = (Math.sin(performance.now() / 220) + 1) / 2;
+      const canvas = ref.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-    ctx.clearRect(0, 0, W, H);
-    const sky = ctx.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, "#141820");
-    sky.addColorStop(0.4, "#1a1f28");
-    sky.addColorStop(1, "#0b0d12");
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, W, H);
+      const shake = flash > 0.05 ? (Math.random() - 0.5) * 6 * flash : 0;
+      ctx.setTransform(1, 0, 0, 1, shake, shake * 0.4);
+      ctx.clearRect(-10, -10, W + 20, H + 20);
 
-    drawGrandstand(ctx);
-    drawTrack(ctx);
-    drawGantry(ctx, litCount, lightsOut || phase === "racing" || phase === "done", 200, 138);
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, "#141820");
+      sky.addColorStop(0.4, "#1a1f28");
+      sky.addColorStop(1, "#0b0d12");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H);
 
-    const player = teamById(teamId);
-    const grid: GridCar[] =
-      reactionMs !== null || jumped
-        ? buildGrid(seed, reactionMs ?? 0, jumped)
-        : Array.from({ length: 10 }, (_, i) => ({
-            index: i,
-            reactionMs: 0,
-            jumped: false,
-            place: i + 1,
-            points: 0,
-            isPlayer: i === 0,
-          }));
+      drawGrandstand(ctx);
+      drawTrack(ctx);
+      const pulse = phase === "lights" && !lightsOut && litCount > 0 ? pulseRef.current : 0;
+      drawGantry(ctx, litCount, lightsOut || phase === "racing" || phase === "done", 200, 138, pulse);
 
-    const byIndex = [...grid].sort((a, b) => a.index - b.index);
-    const racing = phase === "racing" || phase === "done";
-    const leaderMs = racing
-      ? Math.min(...byIndex.map((c) => effectiveMs(c)))
-      : 0;
-    const t = racing ? easeOutCubic(Math.min(1, raceProgress)) : 0;
+      const player = teamById(teamId);
+      const grid: GridCar[] =
+        reactionMs !== null || jumped
+          ? buildGrid(seed, reactionMs ?? 0, jumped)
+          : Array.from({ length: 10 }, (_, i) => ({
+              index: i,
+              reactionMs: 0,
+              jumped: false,
+              place: i + 1,
+              points: 0,
+              isPlayer: i === 0,
+            }));
 
-    // draw back-to-front by place so leaders appear on top near finish
-    const drawOrder = [...byIndex].sort((a, b) => b.place - a.place);
-    for (const car of drawOrder) {
-      const team: Team = car.isPlayer ? player : rivalTeam(teamId, car.index);
-      const lane = car.index;
-      const y = LANE_TOP + lane * LANE_H;
-      let x = START_X;
-      if (racing) {
-        const dest = finalX(car, leaderMs);
-        const reactDelay = car.jumped ? 0.42 : Math.min(0.38, effectiveMs(car) / 1800);
-        const local = Math.min(1, Math.max(0, (t - reactDelay) / Math.max(0.25, 1 - reactDelay)));
-        const eased = easeOutCubic(local);
-        x = START_X + (dest - START_X) * eased;
-      }
-      const smoke = phase === "racing" && raceProgress > 0.02 && raceProgress < 0.45 ? 1 - raceProgress / 0.45 : 0;
-      const blur = phase === "racing" ? Math.min(1, raceProgress * 0.9) : 0;
-      drawCar(ctx, x, y, team, car.isPlayer ? 1.12 : 1.02, smoke, blur, car.isPlayer && racing);
+      const byIndex = [...grid].sort((a, b) => a.index - b.index);
+      const racing = phase === "racing" || phase === "done";
+      const leaderMs = racing ? Math.min(...byIndex.map((c) => effectiveMs(c))) : 0;
+      const t = racing ? easeOutCubic(Math.min(1, raceProgress)) : 0;
 
-      if (car.isPlayer) {
-        ctx.fillStyle = "#fff";
-        ctx.font = "italic 800 12px Titillium Web, sans-serif";
-        ctx.fillText("YOU", x - 14, y - 26);
+      const drawOrder = [...byIndex].sort((a, b) => b.place - a.place);
+      for (const car of drawOrder) {
+        const team: Team = car.isPlayer ? player : rivalTeam(teamId, car.index);
+        const y = LANE_TOP + car.index * LANE_H;
+        let x = START_X;
         if (racing) {
-          ctx.fillStyle = "rgba(225,6,0,0.9)";
-          ctx.fillRect(x - 18, y - 30, 36, 2);
+          const dest = finalX(car, leaderMs);
+          const reactDelay = car.jumped ? 0.42 : Math.min(0.38, effectiveMs(car) / 1800);
+          const local = Math.min(1, Math.max(0, (t - reactDelay) / Math.max(0.25, 1 - reactDelay)));
+          x = START_X + (dest - START_X) * easeOutCubic(local);
+        }
+
+        const sprite = getPixelCar(team, car.isPlayer ? 4 : 3);
+        const dw = sprite.width;
+        const dh = sprite.height;
+        // motion blur streaks (soft, not pixel)
+        if (phase === "racing" && raceProgress > 0.05 && raceProgress < 0.85) {
+          ctx.globalAlpha = 0.18;
+          ctx.fillStyle = team.primary;
+          for (let i = 1; i <= 3; i++) {
+            ctx.fillRect(x - dw / 2 - i * 14, y - 4, 18, 8);
+          }
+          ctx.globalAlpha = 1;
+        }
+        if (car.isPlayer && racing) {
+          ctx.shadowColor = "rgba(255,255,255,0.55)";
+          ctx.shadowBlur = 12;
+        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sprite, Math.round(x - dw / 2), Math.round(y - dh / 2));
+        ctx.imageSmoothingEnabled = true;
+        ctx.shadowBlur = 0;
+
+        if (car.isPlayer) {
+          ctx.fillStyle = "#fff";
+          ctx.font = "italic 800 12px Titillium Web, sans-serif";
+          ctx.fillText("YOU", x - 14, y - dh / 2 - 8);
         }
       }
-    }
 
-    if (phase === "armed" || phase === "lights") {
-      ctx.fillStyle = "rgba(0,0,0,0.5)";
-      ctx.fillRect(W / 2 - 220, H - 56, 440, 40);
-      ctx.fillStyle = "#fff";
-      ctx.font = "italic 700 16px Titillium Web, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(
-        lightsOut ? "LIGHTS OUT — LAUNCH!" : "Wait for lights out… Space / click / tap",
-        W / 2,
-        H - 30,
-      );
-      ctx.textAlign = "left";
-    }
-  }, [seed, teamId, phase, litCount, lightsOut, reactionMs, jumped, raceProgress]);
+      if (flash > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${flash * 0.35})`;
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = `rgba(225,6,0,${flash * 0.15})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      if (phase === "armed" || phase === "lights") {
+        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        ctx.fillRect(W / 2 - 220, H - 56, 440, 40);
+        ctx.fillStyle = "#fff";
+        ctx.font = "italic 700 16px Titillium Web, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(
+          lightsOut ? "LIGHTS OUT — LAUNCH!" : "Wait for lights out… Space / click / tap",
+          W / 2,
+          H - 30,
+        );
+        ctx.textAlign = "left";
+      }
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (phase === "lights" || phase === "racing" || flash > 0.01) raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [seed, teamId, phase, litCount, lightsOut, reactionMs, jumped, raceProgress, flash]);
 
   return (
     <canvas
       ref={ref}
       width={W}
       height={H}
-      className="race-canvas"
+      className={`race-canvas${flash > 0.2 ? " shake" : ""}`}
       onClick={onLaunch}
       onTouchStart={(e) => {
         e.preventDefault();
         onLaunch();
       }}
       role="img"
-      aria-label="F1 lights out race"
+      aria-label="F1 lights out race — press Space or tap to launch on lights out"
     />
   );
 }
+
+void PIXEL_CAR_W;
+void PIXEL_CAR_H;
