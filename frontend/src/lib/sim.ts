@@ -1,12 +1,12 @@
 /** Client race sim — mirrors the Soroban replay in src/lib.rs. */
 
-export const TEAM_COUNT = 6;
+export const TEAM_COUNT = 10;
 export const GRID_SIZE = 10;
 export const LAPS = 2;
-export const TRACK_LEN = 80;
+export const TRACK_LEN = 120;
 export const RACE_DIST = LAPS * TRACK_LEN;
 export const LANE_MAX = 4;
-export const MAX_TICKS = 220;
+export const MAX_TICKS = 280;
 export const MAX_SPEED = 4;
 
 export const IN_LEFT = 0;
@@ -14,6 +14,9 @@ export const IN_RIGHT = 1;
 export const IN_ACCEL = 2;
 export const IN_BRAKE = 3;
 export const IN_COAST = 4;
+
+export const MIN_REACTION_MS = 100;
+export const JUMP_PENALTY_PLACES = 3;
 
 export const POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1] as const;
 
@@ -30,6 +33,8 @@ export type RaceFrame = {
   order: number[];
   playerPlace: number;
   done: boolean;
+  jumped: boolean;
+  reactionMs: number;
 };
 
 function mix(seed: bigint, n: bigint): bigint {
@@ -40,18 +45,14 @@ function mix(seed: bigint, n: bigint): bigint {
   return (((seed * A) & mask) + ((n * B) & mask) + C) & mask;
 }
 
-export function mixU64(seed: bigint | string | number, n: number): bigint {
-  return mix(BigInt(seed), BigInt(n));
-}
-
 function stepCar(car: Car, input: number) {
   if (car.finishedTick > 0) return;
   if (input === IN_LEFT) {
     if (car.lane > 0) car.lane -= 1;
-    else if (car.speed > 0) car.speed -= 1;
+    else if (car.speed > 0) car.speed = Math.max(0, car.speed - 2);
   } else if (input === IN_RIGHT) {
     if (car.lane < LANE_MAX) car.lane += 1;
-    else if (car.speed > 0) car.speed -= 1;
+    else if (car.speed > 0) car.speed = Math.max(0, car.speed - 2);
   } else if (input === IN_ACCEL) {
     if (car.speed < MAX_SPEED) car.speed += 1;
   } else if (input === IN_BRAKE) {
@@ -68,23 +69,38 @@ function stepCar(car: Car, input: number) {
   car.progress = Math.min(car.progress + step, RACE_DIST + MAX_SPEED);
 }
 
-function aiInput(seed: bigint, carId: number, tick: number, car: Car): number {
+function aiInput(seed: bigint, carId: number, tick: number, car: Car, all: Car[]): number {
   const n = mix(seed, BigInt(carId * 1009 + tick * 17));
-  const targetLane = 1 + Number(mix(seed, BigInt(77 + carId)) % BigInt(3));
+  let targetLane = 2;
+  for (const other of all) {
+    if (other.finishedTick > 0) continue;
+    if (other.progress > car.progress && other.progress < car.progress + 8 && other.lane === car.lane) {
+      targetLane = car.lane <= 2 ? 3 : 1;
+      break;
+    }
+  }
+  for (const other of all) {
+    if (other.progress + 4 >= car.progress && other.progress < car.progress && Number(n % BigInt(4)) === 0) {
+      targetLane = 2;
+      break;
+    }
+  }
   if (car.lane < targetLane && Number(n % BigInt(3)) === 0) return IN_RIGHT;
   if (car.lane > targetLane && Number(n % BigInt(3)) === 1) return IN_LEFT;
-  if (car.speed < MAX_SPEED - 1) return IN_ACCEL;
-  if (Number(n % BigInt(11)) === 0) return IN_BRAKE;
+  const seg = car.progress % Math.floor(TRACK_LEN / 4);
+  if (seg > Math.floor(TRACK_LEN / 4) - 6 && car.speed > 2 && Number(n % BigInt(2)) === 0) return IN_BRAKE;
+  if (car.speed < MAX_SPEED) return IN_ACCEL;
+  if (Number(n % BigInt(13)) === 0) return IN_BRAKE;
   return IN_COAST;
 }
 
-function initCars(seed: bigint): Car[] {
+function initCars(seed: bigint, jumped: boolean): Car[] {
   const cars: Car[] = [];
   for (let i = 0; i < GRID_SIZE; i++) {
     cars.push({
       progress: 0,
       lane: 1 + Number(mix(seed, BigInt(50 + i)) % BigInt(3)),
-      speed: 1,
+      speed: jumped && i === 0 ? 0 : 1,
       finishedTick: 0,
     });
   }
@@ -104,50 +120,59 @@ function rank(cars: Car[]): number[] {
   return order;
 }
 
-export function createRace(seed: bigint | string | number) {
+export function createRace(seed: bigint | string | number, reactionMs = 200) {
   const s = BigInt(seed);
-  let cars = initCars(s);
+  const jumped = reactionMs === 0;
+  let cars = initCars(s, jumped);
   let tick = 0;
-  const log: number[] = [];
+  const driveLog: number[] = [];
 
   function snapshot(): RaceFrame {
-    const order = rank(cars);
-    const playerPlace = order.indexOf(0) + 1;
+    let order = rank(cars);
+    let playerPlace = order.indexOf(0) + 1;
+    if (jumped) playerPlace = Math.min(GRID_SIZE, playerPlace + JUMP_PENALTY_PLACES);
+    // Recompute displayed order label only for player penalty visually — keep order for standings raw
     const done =
       cars[0].finishedTick > 0 &&
-      (cars.every((c) => c.finishedTick > 0) || tick >= cars[0].finishedTick + 30 || tick >= MAX_TICKS);
+      (cars.every((c) => c.finishedTick > 0) || tick >= cars[0].finishedTick + 40 || tick >= MAX_TICKS);
     return {
       tick,
       cars: cars.map((c) => ({ ...c })),
       order,
       playerPlace,
       done,
+      jumped,
+      reactionMs,
     };
   }
 
   function step(playerInput: number): RaceFrame {
     if (tick >= MAX_TICKS) return snapshot();
     const inp = Math.max(0, Math.min(IN_COAST, playerInput | 0));
-    log.push(inp);
+    driveLog.push(inp);
 
     const next = cars.map((c) => ({ ...c }));
-    stepCar(next[0], inp);
+    let playerInp = inp;
+    if (jumped && tick < 25 && inp === IN_ACCEL) playerInp = IN_COAST;
+    stepCar(next[0], playerInp);
     for (let i = 1; i < GRID_SIZE; i++) {
-      stepCar(next[i], aiInput(s, i, tick, next[i]));
+      stepCar(next[i], aiInput(s, i, tick, next[i], next));
     }
 
     for (let i = 0; i < GRID_SIZE; i++) {
       for (let j = i + 1; j < GRID_SIZE; j++) {
         if (next[i].finishedTick > 0 || next[j].finishedTick > 0) continue;
-        if (
-          next[i].lane === next[j].lane &&
-          Math.floor(next[i].progress / 2) === Math.floor(next[j].progress / 2)
-        ) {
-          if (next[i].progress >= next[j].progress) {
-            if (next[j].lane < LANE_MAX) next[j].lane += 1;
-            else if (next[j].lane > 0) next[j].lane -= 1;
-            if (next[j].speed > 0) next[j].speed -= 1;
+        const sameLane = next[i].lane === next[j].lane;
+        const close = Math.abs(next[i].progress - next[j].progress) <= 2;
+        if (sameLane && close) {
+          const front = next[i].progress >= next[j].progress ? i : j;
+          const back = front === i ? j : i;
+          if (next[back].lane < LANE_MAX && Number(mix(s, BigInt(tick + back)) % BigInt(2)) === 0) {
+            next[back].lane += 1;
+          } else if (next[back].lane > 0) {
+            next[back].lane -= 1;
           }
+          if (next[back].speed > 0) next[back].speed -= 1;
         }
       }
     }
@@ -160,11 +185,18 @@ export function createRace(seed: bigint | string | number) {
     return snapshot();
   }
 
+  /** Full log for submit_race: [reaction_ms, ...drive ticks] */
+  function getLog(): number[] {
+    return [reactionMs, ...driveLog];
+  }
+
   return {
     step,
     snapshot,
-    getLog: () => [...log],
+    getLog,
     getSeed: () => s,
+    jumped,
+    reactionMs,
   };
 }
 
@@ -176,24 +208,3 @@ export function pointsForPlace(place: number): number {
   if (place >= 1 && place <= 10) return POINTS[place - 1];
   return 0;
 }
-
-/** Map progress+lane onto an oval for canvas drawing. */
-export function trackPoint(
-  progress: number,
-  lane: number,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-): { x: number; y: number; angle: number } {
-  const t = ((progress % TRACK_LEN) / TRACK_LEN) * Math.PI * 2 - Math.PI / 2;
-  const laneOffset = (lane - LANE_MAX / 2) * 10;
-  const rxi = rx - 28 + laneOffset;
-  const ryi = ry - 28 + laneOffset * 0.55;
-  return {
-    x: cx + Math.cos(t) * rxi,
-    y: cy + Math.sin(t) * ryi,
-    angle: t + Math.PI / 2,
-  };
-}
-
