@@ -3,7 +3,8 @@
 import { useEffect, useRef } from "react";
 import { rivalTeam, teamById, type Team } from "../lib/teams";
 import { JUMP_RANK_MS, buildGrid, type GridCar } from "../lib/rank";
-import { getPixelCar, PIXEL_CAR_H, PIXEL_CAR_W } from "../lib/pixelCars";
+import { getPixelCar } from "../lib/pixelCars";
+import { getPixelGantry } from "../lib/pixelGantry";
 
 export type LightsPhase = "armed" | "lights" | "racing" | "done";
 
@@ -17,8 +18,13 @@ type Props = {
   jumped: boolean;
   raceProgress: number;
   flash: number; // 0..1 lights-out flash
+  /** performance.now() when lights went out; null before */
+  clockStart: number | null;
   onLaunch: () => void;
 };
+
+/** Integer scale — ~60% of prior 3–4× sprites so cars fit their lanes. */
+const CAR_SCALE = 2;
 
 const W = 960;
 const H = 540;
@@ -90,65 +96,42 @@ function drawGrandstand(ctx: CanvasRenderingContext2D) {
   ctx.textAlign = "left";
 }
 
-function drawGantry(
+function drawReactionTimer(
   ctx: CanvasRenderingContext2D,
-  litCount: number,
+  jumped: boolean,
   lightsOut: boolean,
-  cx: number,
-  cy: number,
-  pulse: number,
+  clockStart: number | null,
+  lockedMs: number | null,
 ) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.fillStyle = "#3a424e";
-  ctx.fillRect(-118, 8, 14, 48);
-  ctx.fillRect(104, 8, 14, 48);
-  const beam = ctx.createLinearGradient(0, -50, 0, 10);
-  beam.addColorStop(0, "#4a5564");
-  beam.addColorStop(1, "#1a1f28");
-  ctx.fillStyle = beam;
-  ctx.fillRect(-130, -12, 260, 22);
-  ctx.fillStyle = "#0d1016";
-  ctx.beginPath();
-  ctx.roundRect(-108, -48, 216, 40, 6);
-  ctx.fill();
-  ctx.strokeStyle = "#5a6575";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  for (let i = 0; i < 5; i++) {
-    const lx = -72 + i * 36;
-    const on = !lightsOut && i < litCount;
-    ctx.fillStyle = "#2a1010";
-    ctx.beginPath();
-    ctx.arc(lx, -28, 14, 0, Math.PI * 2);
-    ctx.fill();
-    if (on) {
-      const pulseR = 26 + pulse * 6;
-      const glow = ctx.createRadialGradient(lx, -28, 2, lx, -28, pulseR);
-      glow.addColorStop(0, "rgba(255,120,120,0.95)");
-      glow.addColorStop(0.35, `rgba(225,6,0,${0.7 + pulse * 0.2})`);
-      glow.addColorStop(1, "rgba(225,6,0,0)");
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(lx, -28, pulseR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#ff2a2a";
-      ctx.beginPath();
-      ctx.arc(lx, -28, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
-      ctx.beginPath();
-      ctx.arc(lx - 3, -31, 3, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = "#1a0808";
-      ctx.beginPath();
-      ctx.arc(lx, -28, 9, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  let label = "0.000";
+  let color = "#f2f4f7";
+  if (jumped) {
+    label = "JUMP START";
+    color = "#ff2a2a";
+  } else if (lockedMs !== null) {
+    label = (lockedMs / 1000).toFixed(3);
+    color = "#ffffff";
+  } else if (lightsOut && clockStart !== null) {
+    const ms = Math.max(0, Math.round(performance.now() - clockStart));
+    label = (ms / 1000).toFixed(3);
+    color = "#ffe66d";
   }
-  ctx.restore();
+
+  const boxW = jumped ? 220 : 160;
+  const bx = W / 2 - boxW / 2;
+  const by = 118;
+  ctx.fillStyle = "rgba(0,0,0,0.72)";
+  ctx.fillRect(bx, by, boxW, 36);
+  ctx.fillStyle = "#e10600";
+  ctx.fillRect(bx, by, 4, 36);
+  ctx.fillStyle = color;
+  ctx.font = "italic 900 26px Titillium Web, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(label, W / 2, by + 26);
+  ctx.font = "italic 700 9px Titillium Web, sans-serif";
+  ctx.fillStyle = "#8b93a7";
+  ctx.fillText("REACTION", W / 2, by - 4);
+  ctx.textAlign = "left";
 }
 
 function drawTrack(ctx: CanvasRenderingContext2D) {
@@ -213,15 +196,14 @@ export default function LightsRace({
   jumped,
   raceProgress,
   flash,
+  clockStart,
   onLaunch,
 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const pulseRef = useRef(0);
 
   useEffect(() => {
     let raf = 0;
     const loop = () => {
-      pulseRef.current = (Math.sin(performance.now() / 220) + 1) / 2;
       const canvas = ref.current;
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -240,8 +222,14 @@ export default function LightsRace({
 
       drawGrandstand(ctx);
       drawTrack(ctx);
-      const pulse = phase === "lights" && !lightsOut && litCount > 0 ? pulseRef.current : 0;
-      drawGantry(ctx, litCount, lightsOut || phase === "racing" || phase === "done", 200, 138, pulse);
+
+      const gantryOut = lightsOut || phase === "racing" || phase === "done";
+      const gantry = getPixelGantry(litCount, gantryOut, 3);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(gantry, Math.round(200 - gantry.width / 2), 118);
+      ctx.imageSmoothingEnabled = true;
+
+      drawReactionTimer(ctx, jumped, lightsOut, clockStart, reactionMs);
 
       const player = teamById(teamId);
       const grid: GridCar[] =
@@ -273,21 +261,20 @@ export default function LightsRace({
           x = START_X + (dest - START_X) * easeOutCubic(local);
         }
 
-        const sprite = getPixelCar(team, car.isPlayer ? 4 : 3);
+        const sprite = getPixelCar(team, CAR_SCALE);
         const dw = sprite.width;
         const dh = sprite.height;
-        // motion blur streaks (soft, not pixel)
         if (phase === "racing" && raceProgress > 0.05 && raceProgress < 0.85) {
-          ctx.globalAlpha = 0.18;
+          ctx.globalAlpha = 0.16;
           ctx.fillStyle = team.primary;
           for (let i = 1; i <= 3; i++) {
-            ctx.fillRect(x - dw / 2 - i * 14, y - 4, 18, 8);
+            ctx.fillRect(x - dw / 2 - i * 10, y - 3, 12, 6);
           }
           ctx.globalAlpha = 1;
         }
         if (car.isPlayer && racing) {
-          ctx.shadowColor = "rgba(255,255,255,0.55)";
-          ctx.shadowBlur = 12;
+          ctx.shadowColor = "rgba(255,255,255,0.45)";
+          ctx.shadowBlur = 8;
         }
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(sprite, Math.round(x - dw / 2), Math.round(y - dh / 2));
@@ -296,8 +283,8 @@ export default function LightsRace({
 
         if (car.isPlayer) {
           ctx.fillStyle = "#fff";
-          ctx.font = "italic 800 12px Titillium Web, sans-serif";
-          ctx.fillText("YOU", x - 14, y - dh / 2 - 8);
+          ctx.font = "italic 800 11px Titillium Web, sans-serif";
+          ctx.fillText("YOU", x - 12, y - dh / 2 - 6);
         }
       }
 
@@ -327,7 +314,7 @@ export default function LightsRace({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [seed, teamId, phase, litCount, lightsOut, reactionMs, jumped, raceProgress, flash]);
+  }, [seed, teamId, phase, litCount, lightsOut, reactionMs, jumped, raceProgress, flash, clockStart]);
 
   return (
     <canvas
@@ -345,6 +332,3 @@ export default function LightsRace({
     />
   );
 }
-
-void PIXEL_CAR_W;
-void PIXEL_CAR_H;
