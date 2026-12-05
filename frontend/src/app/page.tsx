@@ -6,6 +6,8 @@ import { RaceDrive, type RaceFinish } from "../components/RaceDrive";
 import {
   abandonRaceOnChain,
   contractUrl,
+  formatWindowLeft,
+  getLatestLedger,
   listenPhase,
   readGlobalWins,
   readLeaderboard,
@@ -116,6 +118,10 @@ export default function Home() {
   const [jumped, setJumped] = useState(false);
   const [reactionMs, setReactionMs] = useState<number | null>(null);
   const [raceMs, setRaceMs] = useState<number | null>(null);
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [startedTs, setStartedTs] = useState(0);
+  const [windowLeft, setWindowLeft] = useState<string | null>(null);
+  const [windowExpired, setWindowExpired] = useState(false);
 
   const refreshBoard = useCallback(async () => {
     setBoardLoading(true);
@@ -203,6 +209,10 @@ export default function Home() {
         setPractice(true);
         setSeed(BigInt(Math.floor(Math.random() * 1e15)) ^ BigInt(Date.now()));
         setTxHash(null);
+        setExpiresAt(0);
+        setStartedTs(0);
+        setWindowLeft(null);
+        setWindowExpired(false);
         setStatus("Practice — grid on circuit.");
         setMode("racing");
         return;
@@ -211,9 +221,12 @@ export default function Home() {
       setSeed(BigInt(race.seed));
       setTrackId(race.track ?? trackId);
       setTxHash(hash);
+      setExpiresAt(race.expires_at);
+      setStartedTs(race.started_ts);
+      setWindowExpired(false);
       setActiveOnChain(true);
       setPractice(false);
-      setStatus("Race started — lights on the grid.");
+      setStatus("Race started — finish before the on-chain window ends.");
       setMode("racing");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Start failed.");
@@ -235,6 +248,9 @@ export default function Home() {
       setTeamId(race.team);
       setTrackId(race.track ?? 0);
       setSeed(BigInt(race.seed));
+      setExpiresAt(race.expires_at);
+      setStartedTs(race.started_ts);
+      setWindowExpired(false);
       setPractice(false);
       setMode("racing");
     } catch (e) {
@@ -243,6 +259,35 @@ export default function Home() {
       setBusy(false);
     }
   };
+
+  // On-chain race window countdown (~5s/ledger estimate).
+  useEffect(() => {
+    if (mode !== "racing" || practice || !expiresAt) {
+      setWindowLeft(null);
+      return;
+    }
+    let alive = true;
+    const tick = async () => {
+      try {
+        const latest = await getLatestLedger();
+        if (!alive) return;
+        const left = expiresAt - latest;
+        setWindowLeft(formatWindowLeft(expiresAt, latest));
+        if (left <= 0) {
+          setWindowExpired(true);
+          setStatus("On-chain race window expired — cannot submit. Abandon or start again.");
+        }
+      } catch {
+        /* ignore transient RPC */
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [mode, practice, expiresAt]);
 
   const abandon = async () => {
     if (!address) return;
@@ -313,8 +358,16 @@ export default function Home() {
       }
       if (!practice && address) {
         try {
+          if (windowExpired) {
+            throw new Error("Race window expired on-chain — cannot submit.");
+          }
           setStatus("Submitting race…");
-          const { hash, result: onChain } = await submitRaceOnChain(address, react, finish.raceMs);
+          const { hash, result: onChain } = await submitRaceOnChain(
+            address,
+            react,
+            finish.raceMs,
+            startedTs,
+          );
           final = onChain;
           setSubmitHash(hash);
           setActiveOnChain(false);
@@ -344,7 +397,7 @@ export default function Home() {
       if (!wasJump) void refreshBoard();
       setBusy(false);
     },
-    [address, practice, refreshBoard, refreshSeason, seed],
+    [address, practice, refreshBoard, refreshSeason, seed, startedTs, windowExpired],
   );
 
   const tower = useMemo(() => {
@@ -628,6 +681,21 @@ export default function Home() {
 
       {mode === "racing" && (
         <section className="stage panel" style={{ marginTop: 8 }}>
+          {!practice && expiresAt > 0 && (
+            <div
+              className="banner"
+              style={{
+                marginBottom: 10,
+                background: windowExpired ? "var(--red)" : undefined,
+              }}
+              role="status"
+              aria-live="polite"
+            >
+              {windowExpired
+                ? "ON-CHAIN WINDOW EXPIRED — cannot submit"
+                : `On-chain window · ${windowLeft ?? "…"} left (~${expiresAt} ledger)`}
+            </div>
+          )}
           <RaceDrive
             teamId={teamId}
             trackId={trackId}

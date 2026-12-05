@@ -11,12 +11,16 @@ import {
 } from "@stellar/stellar-sdk";
 import { NETWORK_HINT, signTx } from "./wallet";
 
-/** Race + dual boards (starts + races). Hardcoded so stale Vercel NEXT_PUBLIC_* cannot pin an old ID. */
-export const CONTRACT_ID = "CC7E2YFVDNK6J2RHXOGGA2Q5MEDZRAKPZB6UCT2QRG55HUXR5OON7OJX";
+/** Race + dual boards. Hardcoded so stale Vercel NEXT_PUBLIC_* cannot pin an old ID. */
+export const CONTRACT_ID = "CAOL227U6LBVJ75WYQCJBNJ5R2AJQI3UIZNKDDFE7OMFS5YAKU6NL7EF";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 export const contractUrl = `https://stellar.expert/explorer/testnet/contract/${CONTRACT_ID}`;
+
+/** Fixed temporary race window (~10 min at ~5s/ledger). */
+export const RACE_TTL_LEDGERS = 120;
+export const LEDGER_SECS_HINT = 5;
 
 export type RaceStatus = "Active" | "Finished" | "Abandoned";
 
@@ -27,6 +31,8 @@ export type Race = {
   track: number;
   status: RaceStatus;
   started_ledger: number;
+  expires_at: number;
+  started_ts: number;
 };
 
 export type RaceResult = {
@@ -78,13 +84,16 @@ const contract = () => new Contract(CONTRACT_ID);
 
 const ERRORS: Record<number, string> = {
   1: "You already have an active race — Resume it or Abandon it first.",
-  2: "No active race — short TTL expired or you have not started.",
+  2: "No active race — the on-chain window expired or you have not started.",
   3: "This race already finished or was abandoned.",
   4: "Reaction too slow (max 8.000 s).",
   5: "Unknown team.",
   6: "Impossible reaction time (under 0.100 s).",
   7: "Race time out of bounds (12s–240s).",
   8: "Unknown track.",
+  9: "Race window expired on-chain — start a new race.",
+  10: "Too fast — wait for the ledger clock to catch your race time.",
+  11: "Admin only.",
 };
 
 function textOf(err: unknown): string {
@@ -133,6 +142,8 @@ function mapRace(raw: Record<string, unknown>): Race {
     track: Number(raw.track ?? 0),
     status: statusOf(raw.status),
     started_ledger: Number(raw.started_ledger),
+    expires_at: Number(raw.expires_at ?? 0),
+    started_ts: Number(raw.started_ts ?? 0),
   };
 }
 
@@ -145,6 +156,20 @@ function mapResult(raw: Record<string, unknown>): RaceResult {
     jumped: Boolean(raw.jumped),
     status: statusOf(raw.status),
   };
+}
+
+export async function getLatestLedger(): Promise<number> {
+  const info = await server.getLatestLedger();
+  return info.sequence;
+}
+
+/** Countdown helper: ledgers left → mm:ss estimate. */
+export function formatWindowLeft(expiresAt: number, latest: number): string {
+  const left = Math.max(0, expiresAt - latest);
+  const secs = left * LEDGER_SECS_HINT;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
 async function simulate(op: xdr.Operation, source: string) {
@@ -204,13 +229,39 @@ export async function abandonRaceOnChain(who: string) {
   return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
 }
 
-export async function submitRaceOnChain(who: string, reactionMs: number, raceMs: number) {
+/** Wait until ledger timestamp covers race_ms (minus 2s slack) before submit. */
+export async function waitForRaceClock(startedTs: number, raceMs: number, onTick?: (leftSec: number) => void) {
+  const need = Math.max(0, Math.floor(raceMs / 1000) - 2);
+  for (let i = 0; i < 90; i++) {
+    const now = Math.floor(Date.now() / 1000);
+    // Prefer wall clock; ledger catches up soon after.
+    const elapsed = Math.max(0, now - startedTs);
+    const left = need - elapsed;
+    onTick?.(Math.max(0, left));
+    if (elapsed >= need) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+export async function submitRaceOnChain(who: string, reactionMs: number, raceMs: number, startedTs?: number) {
+  if (startedTs && startedTs > 0) {
+    phase("Syncing with ledger clock…");
+    await waitForRaceClock(startedTs, raceMs, (left) => {
+      if (left > 0) phase(`Waiting ${left}s for on-chain clock…`);
+    });
+  }
   const r = await send(
     "submit_race",
     [addr(who), nativeToScVal(reactionMs, { type: "u32" }), nativeToScVal(raceMs, { type: "u32" })],
     who,
   );
   return { hash: r.hash, result: mapResult(r.value as Record<string, unknown>) };
+}
+
+/** Real submitted TTL bump (reads/simulations do not persist). */
+export async function bumpLeaderboardOnChain(who: string, track: number) {
+  const r = await send("bump_leaderboard", [nativeToScVal(track, { type: "u32" })], who);
+  return { hash: r.hash };
 }
 
 export async function readRace(who: string): Promise<Race | null> {
@@ -254,7 +305,7 @@ export async function readGlobalWins(who: string): Promise<number> {
   }
 }
 
-/** No wallet needed — simulate against any funded-looking source (contract id works for sim). */
+/** No wallet needed — simulate against any source (contract id works for sim). */
 export async function readLeaderboard(track = 0, source = CONTRACT_ID): Promise<LeaderboardEntry[]> {
   try {
     const raw = (await simulate(

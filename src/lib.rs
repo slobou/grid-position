@@ -1,32 +1,39 @@
 //! Grid Position — F1 Lights Out + pixel race on Soroban.
 //!
-//! `start_race` stores seed + team (short temporary TTL).
-//! `submit_race` takes reaction_ms + race_ms, ranks vs a seeded grid by race time,
-//! awards place points, writes season stats, and updates the global
-//! fastest-race leaderboard (long persistent TTL).
+//! Temporary race window (`expires_at`) is fixed and never renewed — finish
+//! before it expires or the entry is gone. Instance + persistent TTLs are
+//! extended on every *write* (reads are simulations and do not persist).
 #![no_std]
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, BytesN,
+    ContractExecutable, Env, Vec,
+};
 
 pub const TEAM_COUNT: u32 = 10;
 pub const TRACK_COUNT: u32 = 5;
 pub const GRID_SIZE: u32 = 10;
 pub const MIN_REACTION_MS: u32 = 100;
 pub const MAX_REACTION_MS: u32 = 8_000;
-/// Jump starts are ranked as if they reacted this slowly (legacy reaction grid).
 pub const JUMP_RANK_MS: u32 = 9_999;
 pub const MIN_RACE_MS: u32 = 12_000;
 pub const MAX_RACE_MS: u32 = 240_000;
-/// Jump-start penalty applied to race time for ranking / board exclusion.
 pub const JUMP_RACE_PENALTY_MS: u32 = 2_000;
 pub const LEADERBOARD_CAP: u32 = 10;
 
-pub const RUN_TTL_THRESHOLD: u32 = 120;
-pub const RUN_TTL_EXTEND_TO: u32 = 300;
+/// ~10 min fixed race window (never renewed). Ledger ≈ 5s.
+pub const RACE_TTL: u32 = 120;
+/// Slack (seconds) when comparing wall time to claimed race_ms.
+pub const TIME_SLACK_SECS: u64 = 2;
+
+/// ~1 day / ~30 days — season & wins.
 pub const SCORE_TTL_THRESHOLD: u32 = 17_280;
 pub const SCORE_TTL_EXTEND_TO: u32 = 518_400;
-/// Shared global board — longest-lived persistent TTL (bumped on write + read).
+/// ~2 days / ~60 days — shared boards.
 pub const BOARD_TTL_THRESHOLD: u32 = 34_560;
 pub const BOARD_TTL_EXTEND_TO: u32 = 1_036_800;
+/// Instance + WASM footprint: ~29 d threshold / ~30 d extend (on every write).
+pub const INSTANCE_TTL_THRESHOLD: u32 = 17_280 * 29;
+pub const INSTANCE_TTL_EXTEND_TO: u32 = 17_280 * 30;
 
 pub const POINTS: [u32; 10] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
@@ -47,6 +54,10 @@ pub struct Race {
     pub track: u32,
     pub status: RaceStatus,
     pub started_ledger: u32,
+    /// Absolute ledger sequence when temporary race storage expires.
+    pub expires_at: u32,
+    /// Ledger unix timestamp at `start_race` (for TooFast checks).
+    pub started_ts: u64,
 }
 
 #[contracttype]
@@ -85,7 +96,6 @@ pub struct LeaderboardEntry {
     pub ledger: u32,
 }
 
-/// Fastest Starts board — best valid reaction + team (Santiago).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StartEntry {
@@ -104,6 +114,7 @@ pub enum DataKey {
     GlobalWins,
     Leaderboard(u32),
     StartsBoard(u32),
+    Admin,
 }
 
 #[contracterror]
@@ -118,6 +129,9 @@ pub enum Error {
     ImpossibleReaction = 6,
     BadRaceTime = 7,
     BadTrack = 8,
+    RaceExpired = 9,
+    TooFast = 10,
+    NotAdmin = 11,
 }
 
 #[contract]
@@ -125,7 +139,10 @@ pub struct GridPosition;
 
 #[contractimpl]
 impl GridPosition {
-    pub fn __constructor(_env: Env) {}
+    pub fn __constructor(env: Env, admin: Address) {
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        extend_instance(&env);
+    }
 
     pub fn start_race(env: Env, player: Address, team: u32, track: u32) -> Result<Race, Error> {
         player.require_auth();
@@ -140,19 +157,35 @@ impl GridPosition {
         if temp.has(&key) {
             let existing: Race = temp.get(&key).unwrap();
             if existing.status == RaceStatus::Active {
-                return Err(Error::AlreadyRacing);
+                if env.ledger().sequence() <= existing.expires_at {
+                    return Err(Error::AlreadyRacing);
+                }
+                // Expired active race — free the slot.
+                temp.remove(&key);
             }
         }
+        let seq = env.ledger().sequence();
         let race = Race {
             player: player.clone(),
             seed: make_seed(&env),
             team,
             track,
             status: RaceStatus::Active,
-            started_ledger: env.ledger().sequence(),
+            started_ledger: seq,
+            expires_at: seq.saturating_add(RACE_TTL),
+            started_ts: env.ledger().timestamp(),
         };
         temp.set(&key, &race);
-        temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
+        // Fixed window: threshold == extend-to, never renewed on submit/abandon.
+        temp.extend_ttl(&key, RACE_TTL, RACE_TTL);
+        // Touch shared boards so they stay alive even without a new record.
+        bump_board(&env, track);
+        bump_starts(&env, track);
+        extend_instance(&env);
+        env.events().publish(
+            (symbol_short!("race"), symbol_short!("start"), player.clone()),
+            (race.seed, team, track, race.expires_at),
+        );
         Ok(race)
     }
 
@@ -164,9 +197,18 @@ impl GridPosition {
         if race.status != RaceStatus::Active {
             return Err(Error::RaceFinished);
         }
+        if env.ledger().sequence() > race.expires_at {
+            temp.remove(&key);
+            return Err(Error::RaceExpired);
+        }
         race.status = RaceStatus::Abandoned;
         temp.set(&key, &race);
-        temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
+        // Do not renew TTL — window keeps ticking.
+        extend_instance(&env);
+        env.events().publish(
+            (symbol_short!("race"), symbol_short!("abandon"), player),
+            (race.team, race.track),
+        );
         Ok(race)
     }
 
@@ -180,9 +222,13 @@ impl GridPosition {
         player.require_auth();
         let key = DataKey::Race(player.clone());
         let temp = env.storage().temporary();
-        let mut race: Race = temp.get(&key).ok_or(Error::NoActiveRace)?;
+        let race: Race = temp.get(&key).ok_or(Error::NoActiveRace)?;
         if race.status != RaceStatus::Active {
             return Err(Error::RaceFinished);
+        }
+        if env.ledger().sequence() > race.expires_at {
+            temp.remove(&key);
+            return Err(Error::RaceExpired);
         }
         if reaction_ms > 0 && reaction_ms < MIN_REACTION_MS {
             return Err(Error::ImpossibleReaction);
@@ -194,6 +240,13 @@ impl GridPosition {
             return Err(Error::BadRaceTime);
         }
 
+        // Ledger wall-clock must cover claimed race duration (minus small slack).
+        let elapsed = env.ledger().timestamp().saturating_sub(race.started_ts);
+        let need = (race_ms as u64 / 1000).saturating_sub(TIME_SLACK_SECS);
+        if elapsed < need {
+            return Err(Error::TooFast);
+        }
+
         let jumped = reaction_ms == 0;
         let effective_race = if jumped {
             race_ms.saturating_add(JUMP_RACE_PENALTY_MS).min(MAX_RACE_MS)
@@ -202,9 +255,9 @@ impl GridPosition {
         };
         let (place, points) = rank_race(race.seed, effective_race);
 
-        race.status = RaceStatus::Finished;
-        temp.set(&key, &race);
-        temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
+        // Free temporary slot immediately — do not renew race TTL.
+        temp.remove(&key);
+
         touch_season(
             &env,
             &player,
@@ -214,8 +267,9 @@ impl GridPosition {
             effective_race,
             jumped,
         );
+        let mut new_record = false;
         if !jumped {
-            touch_leaderboard(
+            new_record = touch_leaderboard(
                 &env,
                 &player,
                 reaction_ms,
@@ -226,6 +280,18 @@ impl GridPosition {
                 points,
             );
             touch_starts_board(&env, &player, reaction_ms, race.team, race.track);
+        }
+        extend_instance(&env);
+
+        env.events().publish(
+            (symbol_short!("race"), symbol_short!("finish"), player.clone()),
+            (place, points, effective_race),
+        );
+        if new_record {
+            env.events().publish(
+                (symbol_short!("race"), symbol_short!("record"), player.clone()),
+                (effective_race, race.track, place),
+            );
         }
 
         Ok(RaceResult {
@@ -239,10 +305,13 @@ impl GridPosition {
     }
 
     pub fn get_race(env: Env, player: Address) -> Result<Race, Error> {
-        env.storage()
-            .temporary()
-            .get(&DataKey::Race(player))
-            .ok_or(Error::NoActiveRace)
+        let key = DataKey::Race(player);
+        let temp = env.storage().temporary();
+        let race: Race = temp.get(&key).ok_or(Error::NoActiveRace)?;
+        if race.status == RaceStatus::Active && env.ledger().sequence() > race.expires_at {
+            return Err(Error::RaceExpired);
+        }
+        Ok(race)
     }
 
     pub fn get_season(env: Env, player: Address) -> SeasonBoard {
@@ -254,7 +323,7 @@ impl GridPosition {
 
     pub fn global_wins(env: Env) -> u32 {
         env.storage()
-            .persistent()
+            .instance()
             .get(&DataKey::GlobalWins)
             .unwrap_or(0u32)
     }
@@ -263,41 +332,55 @@ impl GridPosition {
         GRID_SIZE
     }
 
-    /// Fastest races for a track (ascending race_ms). Extends board TTL.
+    /// Fastest races for a track (simulation — does not persist TTL bumps).
     pub fn leaderboard(env: Env, track: u32) -> Vec<LeaderboardEntry> {
         if track >= TRACK_COUNT {
             return Vec::new(&env);
         }
-        let board = load_board(&env, track);
-        bump_board(&env, track);
-        board
+        load_board(&env, track)
     }
 
-    /// Fastest starts for a track (ascending reaction_ms).
+    /// Fastest starts for a track (simulation — does not persist TTL bumps).
     pub fn starts_leaderboard(env: Env, track: u32) -> Vec<StartEntry> {
         if track >= TRACK_COUNT {
             return Vec::new(&env);
         }
-        let board = load_starts(&env, track);
-        bump_starts(&env, track);
-        board
+        load_starts(&env, track)
     }
 
-    /// Cheap TTL bump for both boards on a track.
+    /// Submitted write that extends board + instance TTL (reads alone cannot).
     pub fn bump_leaderboard(env: Env, track: u32) {
         if track >= TRACK_COUNT {
             return;
         }
         bump_board(&env, track);
         bump_starts(&env, track);
+        extend_instance(&env);
     }
 
     pub fn track_count(_env: Env) -> u32 {
         TRACK_COUNT
     }
+
+    pub fn admin(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    /// Replace WASM in place (keeps storage). Admin only.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotAdmin)?;
+        admin.require_auth();
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
+        extend_instance(&env);
+        Ok(())
+    }
 }
 
-/// Rival race times from seed; player inserted by race_ms.
 pub fn rank_race(seed: u64, race_ms: u32) -> (u32, u32) {
     let mut better = 0u32;
     for i in 1..GRID_SIZE as usize {
@@ -315,7 +398,6 @@ pub fn rank_race(seed: u64, race_ms: u32) -> (u32, u32) {
     (place, points)
 }
 
-/// Legacy reaction grid (kept for client timing tower / tests).
 pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
     let player_ms = if jumped { JUMP_RANK_MS } else { reaction_ms };
     let mut better = 0u32;
@@ -369,6 +451,12 @@ fn empty_season() -> SeasonBoard {
     }
 }
 
+fn extend_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+}
+
 fn touch_season(
     env: &Env,
     player: &Address,
@@ -395,10 +483,9 @@ fn touch_season(
     }
     if place == 1 {
         board.wins = board.wins.saturating_add(1);
-        let gw = DataKey::GlobalWins;
-        let w: u32 = persist.get(&gw).unwrap_or(0);
-        persist.set(&gw, &(w + 1));
-        persist.extend_ttl(&gw, SCORE_TTL_THRESHOLD, SCORE_TTL_EXTEND_TO);
+        let inst = env.storage().instance();
+        let w: u32 = inst.get(&DataKey::GlobalWins).unwrap_or(0);
+        inst.set(&DataKey::GlobalWins, &(w + 1));
     }
     persist.set(&key, &board);
     persist.extend_ttl(&key, SCORE_TTL_THRESHOLD, SCORE_TTL_EXTEND_TO);
@@ -490,6 +577,7 @@ fn touch_starts_board(env: &Env, player: &Address, reaction_ms: u32, team: u32, 
     persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
 }
 
+/// Returns true when this race becomes (or stays) the track #1 record.
 fn touch_leaderboard(
     env: &Env,
     player: &Address,
@@ -499,12 +587,11 @@ fn touch_leaderboard(
     track: u32,
     place: u32,
     points: u32,
-) {
+) -> bool {
     let persist = env.storage().persistent();
     let key = DataKey::Leaderboard(track);
     let old = load_board(env, track);
 
-    // Keep one entry per player — only upgrade if this race is strictly faster.
     let mut filtered: Vec<LeaderboardEntry> = Vec::new(env);
     let mut had_better = false;
     for i in 0..old.len() {
@@ -521,7 +608,7 @@ fn touch_leaderboard(
     if had_better {
         persist.set(&key, &filtered);
         persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
-        return;
+        return false;
     }
 
     let entry = LeaderboardEntry {
@@ -535,7 +622,6 @@ fn touch_leaderboard(
         ledger: env.ledger().sequence(),
     };
 
-    // Insert sorted ascending by race_ms
     let mut next: Vec<LeaderboardEntry> = Vec::new(env);
     let mut inserted = false;
     for i in 0..filtered.len() {
@@ -556,8 +642,10 @@ fn touch_leaderboard(
         capped.push_back(next.get(i).unwrap());
     }
 
+    let is_record = capped.len() > 0 && capped.get(0).unwrap().player == *player;
     persist.set(&key, &capped);
     persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
+    is_record
 }
 
 #[cfg(test)]
