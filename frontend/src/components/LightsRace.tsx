@@ -238,6 +238,7 @@ export default function LightsRace({
           : Array.from({ length: 10 }, (_, i) => ({
               index: i,
               reactionMs: 0,
+              raceMs: 0,
               jumped: false,
               place: i + 1,
               points: 0,
