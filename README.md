@@ -12,9 +12,15 @@ Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team
 3. **Start race** — on-chain `start_race(team)` stores seed + team with a short temporary TTL.
 4. Five red lights come on one by one, then a random hold, then **lights out**.
 5. Press **Space**, click, or tap as soon as the lights go out (live reaction timer).
-6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Stay on the racing line; grass slows you down. A good reaction gives a short launch boost; a jump start locks controls briefly.
+6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Stay on the racing line; grass slows you down. A good reaction gives a short launch boost; a jump start locks controls briefly. You start at the **back of the grid**.
 7. Results: place, reaction, race time, F1 points (25…1), and a transaction link.
 8. Check **Fastest Starts** (best reaction + team) and **Fastest Races** on the home page — both global on-chain boards (no wallet needed to view). Empty until someone finishes a real run through the UI.
+
+### Audio
+
+- **Mute** toggles all race SFX, the geared engine synth, and the background music.
+- Engine and race cues are original WebAudio synths (gear shifts drop RPM; engine stays quiet under the music).
+- **Music:** original looping “broadcast pulse” synth (bass / kick / hats / lead) — **not** the official F1 theme or any copyrighted broadcast track. Composed in-code for this project (no third-party sample pack).
 
 ### Jump starts & impossible times
 

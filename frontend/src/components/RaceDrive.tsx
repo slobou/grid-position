@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getPixelCar } from "@/lib/pixelCars";
 import { getPixelGantry } from "@/lib/pixelGantry";
 import { teamById } from "@/lib/teams";
+import { drawTrackEnvironment } from "@/lib/trackDecor";
 import {
   CURB_W,
   LAPS,
@@ -34,9 +35,14 @@ import {
   playLightsOut,
   playRivalPass,
   startEngine,
+  startMusic,
   stopEngine,
+  stopMusic,
   updateEngine,
 } from "@/lib/sound";
+
+/** Draw width ~1/5–1/6 of typical track width (UR2D scale). */
+const CAR_DRAW_W = 28;
 
 type Keys = { up: boolean; down: boolean; left: boolean; right: boolean };
 
@@ -88,8 +94,8 @@ const STEER_RATE = 3.2;
 const JUMP_LOCK_MS = 900;
 const LAUNCH_BOOST_MS = 1400;
 const CAM_LERP = 0.14;
-/** <1 zooms out so more track fits the viewport. */
-const CAM_ZOOM = 0.72;
+/** <1 zooms out so more track + scenery fits the viewport. */
+const CAM_ZOOM = 0.58;
 const STUCK_RESET_S = 2.0;
 
 function wrapDelta(a: number, b: number): number {
@@ -170,12 +176,12 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     const halfW = built.def.halfW;
 
     const rivals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter((t) => t !== teamId).slice(0, 4);
-    const fieldTeams = [teamId, ...rivals];
-    const order = shuffleOrder(seedBig, fieldTeams.length);
+    // Shuffle rivals only — player always starts last (never pole / P1 on grid).
+    const rivalOrder = shuffleOrder(seedBig, rivals.length);
+    const fieldTeams = [...rivalOrder.map((i) => rivals[i]!), teamId];
 
     // Grid: staggered 2-wide behind the line (progress just before 0)
-    cars.current = order.map((ord, slot) => {
-      const team = fieldTeams[ord]!;
+    cars.current = fieldTeams.map((team, slot) => {
       const row = Math.floor(slot / 2);
       const col = slot % 2;
       const progress = 1 - 0.016 - row * 0.024;
@@ -197,7 +203,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
         stuck: 0,
       };
     });
-    // Ensure player is index 0 for HUD logic — reorder array putting player first but keep positions
+    // Ensure player is index 0 for HUD logic — keep world positions (last on grid).
     const playerIdx = cars.current.findIndex((c) => !c.ai);
     if (playerIdx > 0) {
       const [p] = cars.current.splice(playerIdx, 1);
@@ -305,11 +311,16 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       raceStartedAt.current = performance.now();
       lastLapFloor = 0;
       startEngine();
-      // Launch bias from reaction
+      startMusic();
+      // Launch bias from reaction — AI also get a roll so pack stays hot
       const player = cars.current[0]!;
       if (!jumpedRef.current) {
         const boost = Math.max(0, (380 - reactionMsRef.current) / 90);
         player.speed = 40 + boost;
+      }
+      for (let i = 1; i < cars.current.length; i++) {
+        const ai = cars.current[i]!;
+        ai.speed = 55 + mixSeed(seedBig, 200 + i) * 35;
       }
     };
 
@@ -323,6 +334,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       if (finishedRef.current) return;
       finishedRef.current = true;
       stopEngine();
+      stopMusic();
       phaseRef.current = "classification";
       const player = cars.current[0]!;
       if (!dnf) playFinishFanfare();
@@ -398,14 +410,14 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
             const aimX = lookFar.x * 0.45 + lookNear.x * 0.25 + (linePull.x + linePull.nx * lane) * 0.3;
             const aimY = lookFar.y * 0.45 + lookNear.y * 0.25 + (linePull.y + linePull.ny * lane) * 0.3;
             const angErr = normAngle(Math.atan2(aimY - c.y, aimX - c.x) - c.angle);
-            const skill = 0.9 + mixSeed(seedBig, 70 + i) * 0.09;
-            const bend = Math.max(lookNear.bend, lookFar.bend, sampleAhead(builtNow, proj.progress, 220).bend);
-            // Brake earlier into corners
+            // Near human pace with small per-team variance — hard to beat.
+            const skill = 1.0 + mixSeed(seedBig, 70 + i) * 0.08;
+            const bend = Math.max(lookNear.bend, lookFar.bend, sampleAhead(builtNow, proj.progress, 240).bend);
             const targetSpeed =
-              MAX_SPEED * skill * (1 - bend * 0.72) * (onGrass ? 0.35 : 1) * (onCurb ? 0.85 : 1);
-            if (c.speed < targetSpeed - 8) c.speed += ACCEL * 0.85 * dt;
-            else if (c.speed > targetSpeed + 4) c.speed -= BRAKE * (0.65 + bend * 0.5) * dt;
-            c.angle += Math.max(-STEER_RATE * 1.15, Math.min(STEER_RATE * 1.15, angErr * 3.8)) * dt;
+              MAX_SPEED * skill * (1 - bend * 0.4) * (onGrass ? 0.4 : 1) * (onCurb ? 0.9 : 1);
+            if (c.speed < targetSpeed - 4) c.speed += ACCEL * 1.05 * dt;
+            else if (c.speed > targetSpeed + 3) c.speed -= BRAKE * (0.55 + bend * 0.45) * dt;
+            c.angle += Math.max(-STEER_RATE * 1.2, Math.min(STEER_RATE * 1.2, angErr * 4.0)) * dt;
             c.speed = Math.max(0, c.speed);
           } else if (lockLeft > 0) {
             if (c.speed > 0) c.speed = Math.max(0, c.speed - BRAKE * dt);
@@ -627,186 +639,9 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     };
 
     const drawWorld = (ctx: CanvasRenderingContext2D, builtNow: BuiltTrack) => {
-      const { def, path } = builtNow;
-      const half = def.halfW;
-      // Grass stripes
-      ctx.fillStyle = "#143226";
-      ctx.fillRect(0, 0, def.worldW, def.worldH);
-      for (let y = 0; y < def.worldH; y += 10) {
-        ctx.fillStyle = y % 20 === 0 ? "#1a3d2a" : "#16402c";
-        ctx.fillRect(0, y, def.worldW, 5);
-        ctx.fillStyle = "#0f2a1e";
-        for (let x = (y * 3) % 14; x < def.worldW; x += 14) {
-          ctx.fillRect(x, y, 3, 3);
-        }
-      }
-
-      // Trees (outside ribbon)
-      for (let i = 0; i < builtNow.samples.length; i += 18) {
-        const s = builtNow.samples[i]!;
-        const side = i % 36 === 0 ? 1 : -1;
-        const tx = s.x + s.nx * side * (half + RUNOFF_W + 28 + (i % 7) * 3);
-        const ty = s.y + s.ny * side * (half + RUNOFF_W + 28 + (i % 5) * 2);
-        ctx.fillStyle = "#0d2818";
-        ctx.fillRect(tx - 3, ty - 3, 7, 7);
-        ctx.fillStyle = "#245c38";
-        ctx.fillRect(tx - 2, ty - 5, 5, 5);
-        ctx.fillStyle = "#3a7a4a";
-        ctx.fillRect(tx - 1, ty - 6, 3, 3);
-      }
-
-      // Gravel / runoff
-      ctx.strokeStyle = "#6b6348";
-      ctx.lineWidth = (half + CURB_W + RUNOFF_W) * 2;
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.stroke(path);
-      ctx.strokeStyle = "#8a8060";
-      ctx.lineWidth = (half + CURB_W + RUNOFF_W * 0.55) * 2;
-      ctx.stroke(path);
-
-      // Barriers / tire walls on outside of high-bend samples
-      for (let i = 0; i < builtNow.samples.length; i += 8) {
-        const s = builtNow.samples[i]!;
-        if (s.bend < 0.25) continue;
-        for (const side of [-1, 1] as const) {
-          const bx = s.x + s.nx * side * (half + CURB_W + RUNOFF_W + 6);
-          const by = s.y + s.ny * side * (half + CURB_W + RUNOFF_W + 6);
-          ctx.fillStyle = side === 1 ? "#c45c1a" : "#1a1a1a";
-          ctx.fillRect(bx - 4, by - 3, 8, 6);
-          ctx.fillStyle = "#e8e0d0";
-          ctx.fillRect(bx - 3, by - 2, 2, 2);
-        }
-      }
-
-      // Grandstands on long stretches (low bend)
-      for (let i = 0; i < builtNow.samples.length; i += 40) {
-        const s = builtNow.samples[i]!;
-        if (s.bend > 0.2) continue;
-        const side = def.pitSide;
-        const gx = s.x + s.nx * side * (half + RUNOFF_W + 55);
-        const gy = s.y + s.ny * side * (half + RUNOFF_W + 55);
-        ctx.save();
-        ctx.translate(gx, gy);
-        ctx.rotate(Math.atan2(s.ty, s.tx));
-        ctx.fillStyle = "#2a303c";
-        ctx.fillRect(-40, -12, 80, 22);
-        ctx.fillStyle = "#e10600";
-        ctx.fillRect(-40, -12, 80, 3);
-        for (let r = 0; r < 3; r++) {
-          for (let c = 0; c < 10; c++) {
-            ctx.fillStyle = ((c + r) % 3 === 0 ? "#e10600" : "#8899aa");
-            ctx.fillRect(-36 + c * 7, -6 + r * 5, 5, 3);
-          }
-        }
-        ctx.restore();
-      }
-
-      // Sponsor boards
-      for (let i = 10; i < builtNow.samples.length; i += 55) {
-        const s = builtNow.samples[i]!;
-        const side = -def.pitSide;
-        const bx = s.x + s.nx * side * (half + 22);
-        const by = s.y + s.ny * side * (half + 22);
-        ctx.save();
-        ctx.translate(bx, by);
-        ctx.rotate(Math.atan2(s.ty, s.tx) + Math.PI / 2 * side);
-        const colors = ["#e10600", "#1e41ff", "#ff8000", "#00d2be", "#ffffff"];
-        ctx.fillStyle = colors[i % colors.length]!;
-        ctx.fillRect(-18, -4, 36, 8);
-        ctx.fillStyle = "#111";
-        ctx.fillRect(-14, -2, 28, 4);
-        ctx.restore();
-      }
-
-      // Curbs — tight red/white blocks
-      ctx.strokeStyle = "#c01010";
-      ctx.lineWidth = (half + CURB_W) * 2;
-      ctx.stroke(path);
-      ctx.save();
-      ctx.setLineDash([10, 10]);
-      ctx.strokeStyle = "#f4f4f4";
-      ctx.lineWidth = (half + CURB_W) * 2;
-      ctx.stroke(path);
-      ctx.restore();
-
-      // Asphalt base + grain
-      ctx.strokeStyle = "#2a2e36";
-      ctx.lineWidth = half * 2;
-      ctx.stroke(path);
-      ctx.save();
-      ctx.strokeStyle = "#323640";
-      ctx.lineWidth = half * 2 - 6;
-      ctx.stroke(path);
-      ctx.setLineDash([3, 7]);
-      ctx.strokeStyle = "rgba(0,0,0,0.18)";
-      ctx.lineWidth = half * 1.4;
-      ctx.stroke(path);
-      ctx.restore();
-
-      // Skid marks
-      ctx.save();
-      ctx.setLineDash([18, 36]);
-      ctx.strokeStyle = "rgba(12,12,12,0.4)";
-      ctx.lineWidth = 4;
-      ctx.stroke(path);
-      ctx.setLineDash([8, 52]);
-      ctx.strokeStyle = "rgba(20,20,20,0.25)";
-      ctx.lineWidth = 2;
-      ctx.stroke(path);
-      ctx.restore();
-
-      // Center dashed
-      ctx.save();
-      ctx.setLineDash([12, 14]);
-      ctx.strokeStyle = "rgba(210,214,222,0.4)";
-      ctx.lineWidth = 2;
-      ctx.stroke(path);
-      ctx.restore();
-
-      // Pit lane (parallel ribbon near start)
-      const pitFrom = sampleAt(builtNow, 0.92);
-      const pitTo = sampleAt(builtNow, 0.08);
-      ctx.strokeStyle = "#3a404a";
-      ctx.lineWidth = 28;
-      ctx.lineCap = "butt";
-      ctx.beginPath();
-      for (let t = 0; t <= 1; t += 0.05) {
-        const p = sampleAt(builtNow, (0.92 + t * 0.16) % 1);
-        const px = p.x + p.nx * def.pitSide * (half + 34);
-        const py = p.y + p.ny * def.pitSide * (half + 34);
-        if (t === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = "#c8a84a";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Start/finish + grid boxes
+      drawTrackEnvironment(ctx, builtNow);
+      const half = builtNow.def.halfW;
       const sf = sampleAt(builtNow, 0);
-      ctx.save();
-      ctx.translate(sf.x, sf.y);
-      ctx.rotate(Math.atan2(sf.ty, sf.tx));
-      for (let i = -5; i < 5; i++) {
-        for (let j = 0; j < 2; j++) {
-          ctx.fillStyle = (i + j) % 2 === 0 ? "#fff" : "#111";
-          ctx.fillRect(j * 12 - 6, i * 11, 12, 11);
-        }
-      }
-      // Grid boxes behind line
-      for (let row = 0; row < 3; row++) {
-        for (let col = 0; col < 2; col++) {
-          const gx = -55 - row * 48;
-          const gy = (col === 0 ? -1 : 1) * (half * 0.35) - 14;
-          ctx.strokeStyle = "rgba(255,255,255,0.55)";
-          ctx.lineWidth = 2;
-          ctx.strokeRect(gx, gy, 40, 28);
-        }
-      }
-      ctx.restore();
-
-      // Gantry over start
       const gantry = getPixelGantry(litRef.current, lightsOutRef.current, 3);
       ctx.save();
       ctx.translate(sf.x, sf.y);
@@ -814,9 +649,6 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(gantry, -gantry.width / 2, -half - gantry.height - 8);
       ctx.restore();
-
-      void pitFrom;
-      void pitTo;
     };
 
     const draw = () => {
@@ -843,22 +675,22 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
 
       for (const c of cars.current) {
         const team = teamById(c.team);
-        const sprite = getPixelCar(team, 2);
+        const sprite = getPixelCar(team, 1);
+        const dw = CAR_DRAW_W;
+        const dh = (sprite.height / sprite.width) * dw;
         ctx.save();
         ctx.translate(c.x, c.y);
-        // Drop shadow under car
         ctx.fillStyle = "rgba(0,0,0,0.35)";
         ctx.beginPath();
-        ctx.ellipse(2, 6, sprite.width * 0.38, 5, c.angle, 0, Math.PI * 2);
+        ctx.ellipse(1, 3, dw * 0.42, 3.5, c.angle, 0, Math.PI * 2);
         ctx.fill();
-        // Sprite nose faces +X — rotate by heading only.
         ctx.rotate(c.angle);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+        ctx.drawImage(sprite, -dw / 2, -dh / 2, dw, dh);
         if (!c.ai) {
           ctx.fillStyle = "#fff";
           ctx.beginPath();
-          ctx.arc(-sprite.width / 2 - 4, 0, 3, 0, Math.PI * 2);
+          ctx.arc(-dw / 2 - 3, 0, 2, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
@@ -952,6 +784,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       stopEngine();
+      stopMusic();
       delete (window as unknown as { __gridRace?: unknown }).__gridRace;
     };
   }, [onStatus, seed, teamId, trackId, trackName]);
@@ -969,6 +802,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     // Inline finish without waiting for classification delay helpers from effect
     finishedRef.current = true;
     stopEngine();
+    stopMusic();
     phaseRef.current = "classification";
     setClassification(
       orderCars.map((c) => ({
