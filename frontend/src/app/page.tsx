@@ -6,15 +6,18 @@ import { RaceDrive, type RaceFinish } from "../components/RaceDrive";
 import {
   abandonRaceOnChain,
   contractUrl,
+  ENTRY_FEE_STROOPS,
   formatWindowLeft,
   getLatestLedger,
   listenPhase,
   readGlobalWins,
   readLeaderboard,
+  readPool,
   readRace,
   readSeason,
   readStartsLeaderboard,
   startRaceOnChain,
+  stroopsToXlm,
   submitRaceOnChain,
   txUrl,
   type LeaderboardEntry,
@@ -22,7 +25,7 @@ import {
   type SeasonBoard,
   type StartEntry,
 } from "../lib/chain";
-import { buildRaceGrid } from "../lib/rank";
+import { buildRaceGrid, JUMP_RACE_PENALTY_MS } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
 import { TRACKS, trackById } from "../lib/tracks";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
@@ -122,16 +125,20 @@ export default function Home() {
   const [startedTs, setStartedTs] = useState(0);
   const [windowLeft, setWindowLeft] = useState<string | null>(null);
   const [windowExpired, setWindowExpired] = useState(false);
+  const [poolStroops, setPoolStroops] = useState(0);
+  const [simPlace, setSimPlace] = useState<number | null>(null);
 
   const refreshBoard = useCallback(async () => {
     setBoardLoading(true);
     try {
-      const [races, starts] = await Promise.all([
+      const [races, starts, pool] = await Promise.all([
         readLeaderboard(trackId),
         readStartsLeaderboard(trackId),
+        readPool(trackId),
       ]);
       setBoard(races);
       setStartsBoard(starts);
+      setPoolStroops(pool);
     } finally {
       setBoardLoading(false);
     }
@@ -312,6 +319,7 @@ export default function Home() {
       setJumped(wasJump);
       setReactionMs(react);
       setRaceMs(finish.raceMs);
+      setSimPlace(finish.place);
       setBusy(true);
 
       if (finish.dnf) {
@@ -331,6 +339,7 @@ export default function Home() {
           race_ms: finish.raceMs,
           jumped: wasJump,
           status: "Finished",
+          payout: 0,
         });
         setLocalBest((prev) => {
           const next = { ...prev, races: prev.races + 1 };
@@ -343,6 +352,8 @@ export default function Home() {
         return;
       }
 
+      // Player race_ms is always the sim clock (finish.raceMs). Board place uses the
+      // same seed formula as the contract — not live AI order (which can differ).
       let final: RaceResult = {
         place: finish.place,
         points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1][finish.place - 1] ?? 0,
@@ -350,6 +361,7 @@ export default function Home() {
         race_ms: finish.raceMs,
         jumped: wasJump,
         status: "Finished",
+        payout: 0,
       };
       const grid = buildRaceGrid(seed, react, finish.raceMs, wasJump);
       const me = grid.find((c) => c.isPlayer);
@@ -508,10 +520,10 @@ export default function Home() {
                 disabled={busy}
                 onClick={() => void beginRace(!!address ? false : true)}
               >
-                Start race
+                {address ? `Start · ${stroopsToXlm(ENTRY_FEE_STROOPS)} XLM` : "Start race"}
               </button>
               <button className="btn ghost" type="button" onClick={() => void beginRace(true)} disabled={busy}>
-                Practice
+                Practice (free)
               </button>
               {activeOnChain && (
                 <>
@@ -527,9 +539,13 @@ export default function Home() {
             <p className={`status-line${error ? " error" : ""}`} role="status">
               {error ||
                 status ||
-                `Selected ${team.name} · ${track.name}.${address ? "" : " Start runs Practice without a wallet."}`}
+                `Selected ${team.name} · ${track.name} · pool ${stroopsToXlm(poolStroops)} XLM.${address ? " On-chain start takes 1 XLM entry." : " Start runs Practice without a wallet."}`}
             </p>
             <div className="meta-grid">
+              <div className="stat">
+                <div className="label">Track pool</div>
+                <div className="value">{stroopsToXlm(poolStroops)} XLM</div>
+              </div>
               <div className="stat">
                 <div className="label">Best react</div>
                 <div className="value">{localBest.bestMs < 9999 ? `${localBest.bestMs} ms` : "—"}</div>
@@ -732,6 +748,19 @@ export default function Home() {
           <h2 className="section-title" style={{ marginTop: 16 }}>
             Timing tower
           </h2>
+          <p className="status-line" style={{ marginBottom: 10 }}>
+            Your time is the sim clock
+            {raceMs != null ? ` (${(raceMs / 1000).toFixed(2)}s` : ""}
+            {jumped ? ` + ${JUMP_RACE_PENALTY_MS / 1000}s jump → board ${(
+              Math.min(240_000, (raceMs ?? 0) + JUMP_RACE_PENALTY_MS) / 1000
+            ).toFixed(2)}s)` : raceMs != null ? ")" : ""}
+            . Rival times and board place use the on-chain seed formula (same as the contract)
+            {simPlace != null && result && simPlace !== result.place
+              ? ` — live sim finish was P${simPlace}, board rank P${result.place}`
+              : ""}
+            . Mid-race P/Gap is the live pack, not this seeded tower.
+            {result && result.payout > 0 ? ` Payout ${stroopsToXlm(result.payout)} XLM.` : ""}
+          </p>
           <div className="tower" role="table" aria-label="Race results">
             <div className="tower-head" role="row">
               <span>Pos</span>

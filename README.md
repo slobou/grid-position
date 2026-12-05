@@ -9,49 +9,59 @@ Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team
 
 1. Connect a Testnet wallet (or use Practice / Start race offline).
 2. Pick a real F1 team livery (educational branding).
-3. **Start race** — on-chain `start_race(player, team, track)` stores seed + team + `expires_at` in a **fixed temporary window** (~10 min / 120 ledgers). The HUD shows the countdown.
+3. **Start race** — pays **1 Testnet XLM** entry into the per-track prize pool via the native SAC, and stores seed + team + `expires_at` in a **fixed temporary window** (~10 min / 120 ledgers). The HUD shows the countdown.
 4. Five red lights come on one by one, then a random hold, then **lights out**.
 5. Press **Space**, click, or tap as soon as the lights go out (live reaction timer).
-6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Stay on the racing line; grass slows you down. A good reaction gives a short launch boost; a jump start locks controls briefly. You start at the **back of the grid**. Finish and submit **before the on-chain window expires**.
-7. Results: place, reaction, race time, F1 points (25…1), and a transaction link.
-8. Check **Fastest Starts** (best reaction + team) and **Fastest Races** on the home page — both per-track on-chain boards (no wallet needed to view). Empty until someone finishes a real run through the UI.
+6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Full 10-car grid. You start at the **back**. Finish and submit **before the on-chain window expires**.
+7. Results: board place, reaction, race time, F1 points (25…1), optional XLM payout, and a transaction link.
+8. Check **Fastest Starts** and **Fastest Races** per track on the home page.
+
+### Honesty: what the chain trusts
+
+The browser sim is the fun race (physics, AI, live P/Gap). When you submit:
+
+- **`reaction_ms` and `race_ms` are client-reported.** The contract only sanity-checks bounds (reaction ≥ 100 ms or jump=0; race 12–240s), **TooFast** vs ledger timestamp since `start_race`, and the fixed race TTL window.
+- **Board place / points** come from ranking your reported `race_ms` against **seed-derived rival times** (`rival_race_ms`), not from the live AI cars you overtook on screen. Mid-race position can differ from board place — the results tower says so.
+- Jump starts add **+2s** on-chain (and in the seeded tower). Leaderboards exclude jumps.
+- Prize payouts use that **board place** (and a record bonus), so they inherit the same client-report model.
+
+### Prize pool (Testnet XLM)
+
+| Piece | Detail |
+|-------|--------|
+| Token | Native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+| Entry | 1 XLM (`10_000_000` stroops) on every `start_race` → `Pool(track)` |
+| Payouts | P1 0.50 / P2 0.30 / P3 0.15 XLM (as fractions of entry), +0.10 XLM new #1 record bonus |
+| Cap | Total payout ≤ **35% of that track’s pool** and ≤ pool balance (safe math) |
+| Admin | `fund_pool(track, amount)` seeds the pool; `upgrade` keeps state |
+| Abandon | Entry stays in the pool (no refund) |
 
 ### Audio
 
-- **Mute** toggles all race SFX, the geared engine synth, and the background music.
-- Engine and race cues are original WebAudio synths (gear shifts drop RPM; engine stays quiet under the music).
-- **Music:** original looping “broadcast pulse” synth (bass / kick / hats / lead) — **not** the official F1 theme or any copyrighted broadcast track. Composed in-code for this project (no third-party sample pack).
+- **Mute** toggles SFX, geared engine, and original broadcast-pulse BGM (not the F1 theme).
 
 ### Jump starts & anti-cheat
 
-- Pressing before lights-out is a **jump start** (`reaction_ms = 0`) — +2s race penalty on-chain, ranks worse, **not** written to the leaderboard.
-- Reactions under **100 ms** are rejected as impossible on-chain.
-- Race time must be between **12s** and **240s**.
-- `submit_race` rejects **TooFast** if the ledger timestamp since `start_race` has not covered the claimed `race_ms` (2s slack). The client waits for the clock before submitting.
-
-### Active race stuck?
-
-**Resume** the lights sequence or **Abandon** the race. Finished, abandoned, or TTL-expired races never block a new start.
+- Jump = `reaction_ms = 0` → +2s race penalty, excluded from boards.
+- Impossible reactions (&lt;100 ms) rejected.
+- `TooFast` if ledger time since start cannot cover claimed `race_ms` (2s slack).
 
 ## How we use TTL (and why)
 
 | Storage | What | TTL | When extended | Why |
 |---------|------|-----|---------------|-----|
-| **Temporary** | Active `Race` (seed, team, track, `expires_at`, `started_ts`) | **Fixed 120 ledgers** (~10 min). Threshold = extend-to. | **Never renewed.** Set once on `start_race`. | Hard gameplay deadline — miss the window and the entry is gone; you cannot submit. |
-| **Instance** | `Admin`, `GlobalWins` | Threshold ~29 d / extend ~30 d | Every **write** (`start_race`, `abandon_race`, `submit_race`, `bump_leaderboard`, `upgrade`) | Keeps the contract instance + WASM footprint alive. |
-| **Persistent** | Per-player `SeasonBoard` | Threshold 1 d / extend 30 d | On `submit_race` | Personal season stats should outlive a single session. |
-| **Persistent** | Per-track Fastest Races + Fastest Starts | Threshold 2 d / extend 60 d | On `submit_race` (new/updated row), on `start_race` (touch), and on submitted `bump_leaderboard` | Shared boards; longest lived. Touched on every start so empty tracks still get care. |
+| **Temporary** | Active `Race` | Fixed **120 ledgers** | Never renewed | Hard submit deadline |
+| **Instance** | Admin, Token, GlobalWins, Pools | ~29 d / ~30 d | Every write | Keep contract alive |
+| **Persistent** | Season | 1 d / 30 d | `submit_race` | Season stats |
+| **Persistent** | Boards | 2 d / 60 d | submit / start touch / `bump_leaderboard` | Shared boards |
 
-**Reads do not bump TTL.** `leaderboard` / `starts_leaderboard` / `get_*` are usually invoked via `simulateTransaction`, which never commits. Calling them from the UI cannot extend storage. Use the real `bump_leaderboard(track)` transaction (or any write) to persist TTL. Events (`race`/`start`, `finish`, `record`, `abandon`) show up on stellar.expert for submitted txs.
+**Reads do not bump TTL** (simulations don’t commit). Use `bump_leaderboard` or any write.
 
 ## Contract (Testnet)
 
-- **ID:** `CAOL227U6LBVJ75WYQCJBNJ5R2AJQI3UIZNKDDFE7OMFS5YAKU6NL7EF`
-- Explorer: https://stellar.expert/explorer/testnet/contract/CAOL227U6LBVJ75WYQCJBNJ5R2AJQI3UIZNKDDFE7OMFS5YAKU6NL7EF
-- Methods: `start_race`, `abandon_race`, `submit_race`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `starts_leaderboard`, `bump_leaderboard`, `admin`, `upgrade`
-- Admin can `upgrade(new_wasm_hash)` in place without losing boards.
-
-`submit_race(reaction_ms, race_ms)` ranks by race time, awards F1 points, writes season stats, updates **Fastest Races**, and updates **Fastest Starts** (best reaction + team). Jump starts are excluded from both boards.
+- **ID:** `CBYTTAHDZEVL4CX4YEQDDT3EXM3VQPBEKAZH3EG2ROLRL5R7AJA43FTA`
+- Explorer: https://stellar.expert/explorer/testnet/contract/CBYTTAHDZEVL4CX4YEQDDT3EXM3VQPBEKAZH3EG2ROLRL5R7AJA43FTA
+- Methods: `start_race`, `abandon_race`, `submit_race`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `starts_leaderboard`, `bump_leaderboard`, `pool`, `entry_fee`, `fund_pool`, `admin`, `token`, `upgrade`
 
 ## Tests
 
@@ -59,4 +69,4 @@ Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team
 cargo test
 ```
 
-28 tests: ranking, jump penalty, bounds, TooFast, race window expiry, instance/board TTL extension, season survival after expiry, dual boards, one entry per player, board cap, admin constructor.
+30 tests including TTL, TooFast, expiry, and prize-pool entry/payout cap.

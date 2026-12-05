@@ -14,6 +14,7 @@ import {
   VIEW_H,
   VIEW_W,
   buildTrack,
+  clearTrackCache,
   mixSeed,
   projectPoint,
   sampleAhead,
@@ -41,8 +42,8 @@ import {
   updateEngine,
 } from "@/lib/sound";
 
-/** Draw width ~1/5–1/6 of typical track width (UR2D scale). */
-const CAR_DRAW_W = 28;
+/** Middle ground: ~1/3.5 of track width (between tiny UR2D and old huge sprites). */
+const CAR_DRAW_W = 44;
 
 type Keys = { up: boolean; down: boolean; left: boolean; right: boolean };
 
@@ -94,8 +95,8 @@ const STEER_RATE = 3.2;
 const JUMP_LOCK_MS = 900;
 const LAUNCH_BOOST_MS = 1400;
 const CAM_LERP = 0.14;
-/** <1 zooms out so more track + scenery fits the viewport. */
-const CAM_ZOOM = 0.58;
+/** Middle ground zoom — closer than 0.58, still shows rivals ahead. */
+const CAM_ZOOM = 0.78;
 const STUCK_RESET_S = 2.0;
 
 function wrapDelta(a: number, b: number): number {
@@ -171,12 +172,13 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
 
   useEffect(() => {
     const seedBig = BigInt(seed);
+    clearTrackCache();
     const built = buildTrack(trackId);
     builtRef.current = built;
     const halfW = built.def.halfW;
 
-    const rivals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter((t) => t !== teamId).slice(0, 4);
-    // Shuffle rivals only — player always starts last (never pole / P1 on grid).
+    // Full 10-car grid — every rival team visible; player always last.
+    const rivals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter((t) => t !== teamId);
     const rivalOrder = shuffleOrder(seedBig, rivals.length);
     const fieldTeams = [...rivalOrder.map((i) => rivals[i]!), teamId];
 
@@ -607,10 +609,20 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
           finishRace(orderCars, elapsed, false);
         }
       } else if (phase === "lights") {
-        // Camera holds on grid / gantry
-        const focus = sampleAt(builtNow, 0);
-        cam.current.x += (focus.x - cam.current.x) * 0.08;
-        cam.current.y += (focus.y - 40 - cam.current.y) * 0.08;
+        // Frame the whole grid — bias slightly ahead so the circuit fills the view
+        // (centering on progress 0 alone left a big empty grass panel).
+        let sx = 0;
+        let sy = 0;
+        for (const c of list) {
+          sx += c.x;
+          sy += c.y;
+        }
+        const n = Math.max(1, list.length);
+        const ahead = sampleAhead(builtNow, 0, 90);
+        const fx = (sx / n) * 0.55 + ahead.x * 0.45;
+        const fy = (sy / n) * 0.55 + ahead.y * 0.45;
+        cam.current.x += (fx - cam.current.x) * 0.1;
+        cam.current.y += (fy - cam.current.y) * 0.1;
         hudAcc += dt;
         if (hudAcc > 0.08) {
           hudAcc = 0;
@@ -666,7 +678,9 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
         canvas.style.height = `${VIEW_H}px`;
       }
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+      // Screen-space grass so the camera never shows empty canvas beyond world bounds.
+      ctx.fillStyle = "#143226";
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
       ctx.save();
       ctx.translate(VIEW_W / 2, VIEW_H / 2);
       ctx.scale(CAM_ZOOM, CAM_ZOOM);
@@ -687,12 +701,6 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
         ctx.rotate(c.angle);
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(sprite, -dw / 2, -dh / 2, dw, dh);
-        if (!c.ai) {
-          ctx.fillStyle = "#fff";
-          ctx.beginPath();
-          ctx.arc(-dw / 2 - 3, 0, 2, 0, Math.PI * 2);
-          ctx.fill();
-        }
         ctx.restore();
       }
       ctx.restore();
@@ -737,14 +745,24 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
           mctx.translate(mw / 2, mh / 2);
           mctx.scale(mscale, mscale);
           mctx.translate(-builtNow.def.worldW / 2, -builtNow.def.worldH / 2);
-          mctx.strokeStyle = "#556070";
-          mctx.lineWidth = builtNow.def.halfW * 2;
+          // Thin polyline of samples — real circuit silhouette, not a fat stroke blob.
+          mctx.strokeStyle = "#c0c8d4";
+          mctx.lineWidth = 10;
           mctx.lineJoin = "round";
-          mctx.stroke(builtNow.path);
+          mctx.lineCap = "round";
+          mctx.beginPath();
+          const samp = builtNow.samples;
+          for (let i = 0; i < samp.length; i += 2) {
+            const s = samp[i]!;
+            if (i === 0) mctx.moveTo(s.x, s.y);
+            else mctx.lineTo(s.x, s.y);
+          }
+          mctx.closePath();
+          mctx.stroke();
           for (const c of cars.current) {
             mctx.fillStyle = c.ai ? teamById(c.team).primary : "#fff";
             mctx.beginPath();
-            mctx.arc(c.x, c.y, c.ai ? 16 : 20, 0, Math.PI * 2);
+            mctx.arc(c.x, c.y, c.ai ? 22 : 28, 0, Math.PI * 2);
             mctx.fill();
           }
           mctx.restore();
@@ -908,36 +926,13 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       </div>
 
       {classification && (
-        <div className="panel" style={{ marginTop: 12 }} role="dialog" aria-label="Race classification">
-          <div className="banner">Classification · {trackName}</div>
-          <div className="tower" style={{ marginTop: 10 }}>
-            <div className="tower-head" role="row">
-              <span>Pos</span>
-              <span>Driver</span>
-              <span>Time</span>
-              <span></span>
-              <span></span>
-            </div>
-            {classification.map((row) => {
-              const t = teamById(row.team);
-              return (
-                <div key={row.place} className={`tower-row${row.you ? " you" : ""}`} role="row">
-                  <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
-                    {row.place}
-                  </span>
-                  <span className="driver">
-                    <span className="bar" style={{ ["--team" as string]: t.primary }} />
-                    <span className="driver-meta">
-                      <span className="code">{row.you ? "YOU" : t.short}</span>
-                      <span className="team-name">{t.name}</span>
-                    </span>
-                  </span>
-                  <span>{row.dnf ? "DNF" : `${(row.timeMs / 1000).toFixed(2)}s`}</span>
-                  <span></span>
-                  <span></span>
-                </div>
-              );
-            })}
+        <div className="panel" style={{ marginTop: 12 }} role="status">
+          <div className="banner">
+            {classification.find((r) => r.you)?.dnf
+              ? "DNF — packing up…"
+              : `Chequered · your sim time ${(
+                  (classification.find((r) => r.you)?.timeMs ?? 0) / 1000
+                ).toFixed(2)}s · board tower next`}
           </div>
         </div>
       )}

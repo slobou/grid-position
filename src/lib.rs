@@ -5,7 +5,7 @@
 //! extended on every *write* (reads are simulations and do not persist).
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, BytesN,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, BytesN,
     ContractExecutable, Env, Vec,
 };
 
@@ -36,6 +36,17 @@ pub const INSTANCE_TTL_THRESHOLD: u32 = 17_280 * 29;
 pub const INSTANCE_TTL_EXTEND_TO: u32 = 17_280 * 30;
 
 pub const POINTS: [u32; 10] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
+
+/// 1 Testnet XLM entry (stroops).
+pub const ENTRY_FEE: i128 = 10_000_000;
+/// Max share of the track pool paid out in a single race (35%).
+pub const POOL_PAYOUT_CAP_BPS: i128 = 3_500;
+/// Place payouts as fractions of ENTRY_FEE (bps of entry).
+pub const PAY_P1_BPS: i128 = 5_000; // 0.50 XLM
+pub const PAY_P2_BPS: i128 = 3_000; // 0.30 XLM
+pub const PAY_P3_BPS: i128 = 1_500; // 0.15 XLM
+/// Bonus for a new #1 track record (bps of entry).
+pub const RECORD_BONUS_BPS: i128 = 1_000; // 0.10 XLM
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,6 +80,8 @@ pub struct RaceResult {
     pub race_ms: u32,
     pub jumped: bool,
     pub status: RaceStatus,
+    /// XLM stroops paid from the track pool (0 if none).
+    pub payout: i128,
 }
 
 #[contracttype]
@@ -115,6 +128,8 @@ pub enum DataKey {
     Leaderboard(u32),
     StartsBoard(u32),
     Admin,
+    Token,
+    Pool(u32),
 }
 
 #[contracterror]
@@ -132,6 +147,7 @@ pub enum Error {
     RaceExpired = 9,
     TooFast = 10,
     NotAdmin = 11,
+    BadFee = 12,
 }
 
 #[contract]
@@ -139,8 +155,9 @@ pub struct GridPosition;
 
 #[contractimpl]
 impl GridPosition {
-    pub fn __constructor(env: Env, admin: Address) {
+    pub fn __constructor(env: Env, admin: Address, token: Address) {
         env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage().instance().set(&DataKey::Token, &token);
         extend_instance(&env);
     }
 
@@ -152,6 +169,8 @@ impl GridPosition {
         if track >= TRACK_COUNT {
             return Err(Error::BadTrack);
         }
+        // Entry fee → per-track prize pool (native XLM SAC).
+        take_entry(&env, &player, track)?;
         let key = DataKey::Race(player.clone());
         let temp = env.storage().temporary();
         if temp.has(&key) {
@@ -281,6 +300,8 @@ impl GridPosition {
             );
             touch_starts_board(&env, &player, reaction_ms, race.team, race.track);
         }
+
+        let payout = pay_prize(&env, &player, race.track, place, new_record)?;
         extend_instance(&env);
 
         env.events().publish(
@@ -293,6 +314,12 @@ impl GridPosition {
                 (effective_race, race.track, place),
             );
         }
+        if payout > 0 {
+            env.events().publish(
+                (symbol_short!("race"), symbol_short!("payout"), player.clone()),
+                (payout, race.track, place),
+            );
+        }
 
         Ok(RaceResult {
             place,
@@ -301,6 +328,7 @@ impl GridPosition {
             race_ms: effective_race,
             jumped,
             status: RaceStatus::Finished,
+            payout,
         })
     }
 
@@ -364,6 +392,46 @@ impl GridPosition {
 
     pub fn admin(env: Env) -> Address {
         env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    pub fn token(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Token).unwrap()
+    }
+
+    pub fn entry_fee(_env: Env) -> i128 {
+        ENTRY_FEE
+    }
+
+    pub fn pool(env: Env, track: u32) -> i128 {
+        if track >= TRACK_COUNT {
+            return 0;
+        }
+        env.storage()
+            .instance()
+            .get(&DataKey::Pool(track))
+            .unwrap_or(0i128)
+    }
+
+    /// Admin seeds a track prize pool with native XLM.
+    pub fn fund_pool(env: Env, track: u32, amount: i128) -> Result<i128, Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotAdmin)?;
+        admin.require_auth();
+        if track >= TRACK_COUNT || amount <= 0 {
+            return Err(Error::BadFee);
+        }
+        let token_addr: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        let tok = token::Client::new(&env, &token_addr);
+        tok.transfer(&admin, &env.current_contract_address(), &amount);
+        let key = DataKey::Pool(track);
+        let bal: i128 = env.storage().instance().get(&key).unwrap_or(0);
+        let next = bal.checked_add(amount).ok_or(Error::BadFee)?;
+        env.storage().instance().set(&key, &next);
+        extend_instance(&env);
+        Ok(next)
     }
 
     /// Replace WASM in place (keeps storage). Admin only.
@@ -455,6 +523,65 @@ fn extend_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+}
+
+fn take_entry(env: &Env, player: &Address, track: u32) -> Result<(), Error> {
+    let token_addr: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+    let tok = token::Client::new(env, &token_addr);
+    tok.transfer(player, &env.current_contract_address(), &ENTRY_FEE);
+    let key = DataKey::Pool(track);
+    let bal: i128 = env.storage().instance().get(&key).unwrap_or(0);
+    let next = bal.checked_add(ENTRY_FEE).ok_or(Error::BadFee)?;
+    env.storage().instance().set(&key, &next);
+    Ok(())
+}
+
+fn place_payout_bps(place: u32) -> i128 {
+    match place {
+        1 => PAY_P1_BPS,
+        2 => PAY_P2_BPS,
+        3 => PAY_P3_BPS,
+        _ => 0,
+    }
+}
+
+fn pay_prize(
+    env: &Env,
+    player: &Address,
+    track: u32,
+    place: u32,
+    new_record: bool,
+) -> Result<i128, Error> {
+    let key = DataKey::Pool(track);
+    let pool: i128 = env.storage().instance().get(&key).unwrap_or(0);
+    if pool <= 0 {
+        return Ok(0);
+    }
+    let mut want = ENTRY_FEE
+        .checked_mul(place_payout_bps(place))
+        .ok_or(Error::BadFee)?
+        / 10_000;
+    if new_record {
+        want = want
+            .checked_add(ENTRY_FEE.checked_mul(RECORD_BONUS_BPS).ok_or(Error::BadFee)? / 10_000)
+            .ok_or(Error::BadFee)?;
+    }
+    if want <= 0 {
+        return Ok(0);
+    }
+    let cap = pool
+        .checked_mul(POOL_PAYOUT_CAP_BPS)
+        .ok_or(Error::BadFee)?
+        / 10_000;
+    let pay = want.min(cap).min(pool);
+    if pay <= 0 {
+        return Ok(0);
+    }
+    let token_addr: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+    let tok = token::Client::new(env, &token_addr);
+    tok.transfer(&env.current_contract_address(), player, &pay);
+    env.storage().instance().set(&key, &(pool - pay));
+    Ok(pay)
 }
 
 fn touch_season(

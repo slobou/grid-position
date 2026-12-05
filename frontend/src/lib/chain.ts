@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 /** Race + dual boards. Hardcoded so stale Vercel NEXT_PUBLIC_* cannot pin an old ID. */
-export const CONTRACT_ID = "CAOL227U6LBVJ75WYQCJBNJ5R2AJQI3UIZNKDDFE7OMFS5YAKU6NL7EF";
+export const CONTRACT_ID = "CBYTTAHDZEVL4CX4YEQDDT3EXM3VQPBEKAZH3EG2ROLRL5R7AJA43FTA";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -42,7 +42,12 @@ export type RaceResult = {
   race_ms: number;
   jumped: boolean;
   status: RaceStatus;
+  payout: number;
 };
+
+/** 1 XLM in stroops — mirrors contract ENTRY_FEE. */
+export const ENTRY_FEE_STROOPS = 10_000_000;
+export const NATIVE_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
 export type SeasonBoard = {
   points: number;
@@ -94,6 +99,7 @@ const ERRORS: Record<number, string> = {
   9: "Race window expired on-chain — start a new race.",
   10: "Too fast — wait for the ledger clock to catch your race time.",
   11: "Admin only.",
+  12: "Bad fee / pool amount.",
 };
 
 function textOf(err: unknown): string {
@@ -155,6 +161,7 @@ function mapResult(raw: Record<string, unknown>): RaceResult {
     race_ms: Number(raw.race_ms ?? 0),
     jumped: Boolean(raw.jumped),
     status: statusOf(raw.status),
+    payout: Number(raw.payout ?? 0),
   };
 }
 
@@ -303,6 +310,26 @@ export async function readGlobalWins(who: string): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+export async function readPool(track = 0, source = CONTRACT_ID): Promise<number> {
+  try {
+    return Number(await simulate(contract().call("pool", nativeToScVal(track, { type: "u32" })), source));
+  } catch {
+    return 0;
+  }
+}
+
+export async function readEntryFee(source = CONTRACT_ID): Promise<number> {
+  try {
+    return Number(await simulate(contract().call("entry_fee"), source));
+  } catch {
+    return ENTRY_FEE_STROOPS;
+  }
+}
+
+export function stroopsToXlm(s: number): string {
+  return (s / 10_000_000).toFixed(2);
 }
 
 /** No wallet needed — simulate against any source (contract id works for sim). */

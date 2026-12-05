@@ -33,25 +33,44 @@ export const TRACKS: TrackDef[] = [
     name: "Monza Park",
     short: "MNZ",
     blurb: "Long straights, hard braking zones — Temple of Speed vibe.",
-    worldW: 2600,
-    worldH: 1600,
-    halfW: 74,
+    // Centered in world so S/F isn't glued to the left canvas edge.
+    worldW: 2400,
+    worldH: 1700,
+    halfW: 70,
     pitSide: 1,
+    // Homage: long Rettifilo → chicane → Lesmos → Ascari → Parabolica
     points: [
-      { x: 380, y: 820 },
-      { x: 520, y: 520 },
-      { x: 900, y: 300 },
-      { x: 1400, y: 260 },
-      { x: 1900, y: 320 },
-      { x: 2280, y: 480 },
-      { x: 2380, y: 720 },
-      { x: 2280, y: 980 },
-      { x: 1900, y: 1180 },
-      { x: 1400, y: 1280 },
-      { x: 900, y: 1220 },
-      { x: 620, y: 1080 },
-      { x: 480, y: 980 },
-      { x: 400, y: 900 },
+      { x: 560, y: 1280 },
+      { x: 900, y: 1280 },
+      { x: 1280, y: 1280 },
+      { x: 1600, y: 1260 },
+      { x: 1860, y: 1180 },
+      { x: 2000, y: 1060 },
+      { x: 1940, y: 960 },
+      { x: 1780, y: 920 },
+      { x: 1660, y: 840 },
+      { x: 1600, y: 680 },
+      { x: 1560, y: 520 },
+      { x: 1460, y: 400 },
+      { x: 1300, y: 360 },
+      { x: 1140, y: 380 },
+      { x: 1040, y: 480 },
+      { x: 1000, y: 620 },
+      { x: 960, y: 780 },
+      { x: 880, y: 920 },
+      { x: 740, y: 1000 },
+      { x: 600, y: 980 },
+      { x: 500, y: 880 },
+      { x: 480, y: 740 },
+      { x: 540, y: 600 },
+      { x: 700, y: 540 },
+      { x: 900, y: 560 },
+      { x: 1080, y: 660 },
+      { x: 1180, y: 820 },
+      { x: 1160, y: 1000 },
+      { x: 1040, y: 1140 },
+      { x: 860, y: 1240 },
+      { x: 680, y: 1280 },
     ],
   },
   {
@@ -230,12 +249,18 @@ function buildSamples(pts: Point[], step = 6): { samples: TrackSample[]; length:
   return { samples, length };
 }
 
+/** Open loop (no Z) so thick strokes follow the ribbon instead of closing as a filled polygon. */
 function pathD(pts: Point[]): string {
   const closed = [...pts, pts[0]!];
-  return closed.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ") + " Z";
+  return closed.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
 }
 
 const cache = new Map<number, BuiltTrack>();
+
+/** Bust cache when layouts change during hot reload. */
+export function clearTrackCache() {
+  cache.clear();
+}
 
 export function buildTrack(id: number): BuiltTrack {
   const hit = cache.get(id);

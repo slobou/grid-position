@@ -204,12 +204,16 @@ export function drawTrackEnvironment(ctx: CanvasRenderingContext2D, built: Built
       const py = -14 + hash(i + p, 2) * 28;
       ctx.fillRect(px, py, 2, 2);
     }
-    // painted runoff stripes
+    // Painted runoff — diagonal hatch, not big chequer blocks
     if (s.bend > 0.4) {
-      ctx.fillStyle = "#e8e0d0";
-      for (let k = 0; k < 5; k++) ctx.fillRect(-26 + k * 11, -16, 4, 32);
-      ctx.fillStyle = "#e10600";
-      for (let k = 0; k < 5; k++) ctx.fillRect(-22 + k * 11, -16, 4, 32);
+      ctx.strokeStyle = "rgba(225,6,0,0.55)";
+      ctx.lineWidth = 2;
+      for (let k = -24; k < 24; k += 6) {
+        ctx.beginPath();
+        ctx.moveTo(k, -16);
+        ctx.lineTo(k + 14, 16);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -418,24 +422,19 @@ export function drawTrackEnvironment(ctx: CanvasRenderingContext2D, built: Built
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Start/finish chequer + grid boxes
+  // Start/finish — thin chequer stripe across the asphalt only (no grid boxes)
   const sf = sampleAt(built, 0);
   ctx.save();
   ctx.translate(sf.x, sf.y);
   ctx.rotate(Math.atan2(sf.ty, sf.tx));
-  for (let i = -5; i < 5; i++) {
+  const stripeW = 10;
+  const cells = Math.max(6, Math.floor((half * 2) / 10));
+  for (let i = 0; i < cells; i++) {
+    const gy = -half + i * (half * 2) / cells;
+    const gh = (half * 2) / cells;
     for (let j = 0; j < 2; j++) {
-      ctx.fillStyle = (i + j) % 2 === 0 ? "#fff" : "#111";
-      ctx.fillRect(j * 12 - 6, i * 11, 12, 11);
-    }
-  }
-  for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 2; col++) {
-      const gx = -55 - row * 48;
-      const gy = (col === 0 ? -1 : 1) * (half * 0.35) - 14;
-      ctx.strokeStyle = "rgba(255,255,255,0.55)";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(gx, gy, 40, 28);
+      ctx.fillStyle = (i + j) % 2 === 0 ? "#f4f4f4" : "#111";
+      ctx.fillRect(j * stripeW - stripeW, gy, stripeW, gh + 0.5);
     }
   }
   ctx.restore();
