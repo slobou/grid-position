@@ -1,9 +1,9 @@
-//! Grid Position — F1 Lights Out (reaction start) on Soroban.
+//! Grid Position — F1 Lights Out + pixel race on Soroban.
 //!
 //! `start_race` stores seed + team (short temporary TTL).
-//! `submit_reaction` ranks the player vs a seeded grid by reaction ms,
+//! `submit_race` takes reaction_ms + race_ms, ranks vs a seeded grid by race time,
 //! awards place points, writes season stats, and updates the global
-//! fastest-starts leaderboard (long persistent TTL).
+//! fastest-race leaderboard (long persistent TTL).
 #![no_std]
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
@@ -11,8 +11,12 @@ pub const TEAM_COUNT: u32 = 10;
 pub const GRID_SIZE: u32 = 10;
 pub const MIN_REACTION_MS: u32 = 100;
 pub const MAX_REACTION_MS: u32 = 8_000;
-/// Jump starts are ranked as if they reacted this slowly (last places).
+/// Jump starts are ranked as if they reacted this slowly (legacy reaction grid).
 pub const JUMP_RANK_MS: u32 = 9_999;
+pub const MIN_RACE_MS: u32 = 12_000;
+pub const MAX_RACE_MS: u32 = 240_000;
+/// Jump-start penalty applied to race time for ranking / board exclusion.
+pub const JUMP_RACE_PENALTY_MS: u32 = 2_000;
 pub const LEADERBOARD_CAP: u32 = 10;
 
 pub const RUN_TTL_THRESHOLD: u32 = 120;
@@ -49,6 +53,7 @@ pub struct RaceResult {
     pub place: u32,
     pub points: u32,
     pub reaction_ms: u32,
+    pub race_ms: u32,
     pub jumped: bool,
     pub status: RaceStatus,
 }
@@ -60,6 +65,7 @@ pub struct SeasonBoard {
     pub wins: u32,
     pub best_place: u32,
     pub best_reaction_ms: u32,
+    pub best_race_ms: u32,
     pub races: u32,
     pub last_race_ledger: u32,
 }
@@ -69,6 +75,7 @@ pub struct SeasonBoard {
 pub struct LeaderboardEntry {
     pub player: Address,
     pub reaction_ms: u32,
+    pub race_ms: u32,
     pub team: u32,
     pub place: u32,
     pub points: u32,
@@ -94,6 +101,7 @@ pub enum Error {
     BadReaction = 4,
     BadTeam = 5,
     ImpossibleReaction = 6,
+    BadRaceTime = 7,
 }
 
 #[contract]
@@ -142,7 +150,13 @@ impl GridPosition {
         Ok(race)
     }
 
-    pub fn submit_reaction(env: Env, player: Address, reaction_ms: u32) -> Result<RaceResult, Error> {
+    /// Finish after lights + drive. `reaction_ms == 0` is a jump start.
+    pub fn submit_race(
+        env: Env,
+        player: Address,
+        reaction_ms: u32,
+        race_ms: u32,
+    ) -> Result<RaceResult, Error> {
         player.require_auth();
         let key = DataKey::Race(player.clone());
         let temp = env.storage().temporary();
@@ -156,21 +170,47 @@ impl GridPosition {
         if reaction_ms > MAX_REACTION_MS && reaction_ms != 0 {
             return Err(Error::BadReaction);
         }
+        if race_ms < MIN_RACE_MS || race_ms > MAX_RACE_MS {
+            return Err(Error::BadRaceTime);
+        }
+
         let jumped = reaction_ms == 0;
-        let (place, points) = rank_grid(race.seed, reaction_ms, jumped);
+        let effective_race = if jumped {
+            race_ms.saturating_add(JUMP_RACE_PENALTY_MS).min(MAX_RACE_MS)
+        } else {
+            race_ms
+        };
+        let (place, points) = rank_race(race.seed, effective_race);
 
         race.status = RaceStatus::Finished;
         temp.set(&key, &race);
         temp.extend_ttl(&key, RUN_TTL_THRESHOLD, RUN_TTL_EXTEND_TO);
-        touch_season(&env, &player, place, points, if jumped { JUMP_RANK_MS } else { reaction_ms });
+        touch_season(
+            &env,
+            &player,
+            place,
+            points,
+            if jumped { JUMP_RANK_MS } else { reaction_ms },
+            effective_race,
+            jumped,
+        );
         if !jumped {
-            touch_leaderboard(&env, &player, reaction_ms, race.team, place, points);
+            touch_leaderboard(
+                &env,
+                &player,
+                reaction_ms,
+                effective_race,
+                race.team,
+                place,
+                points,
+            );
         }
 
         Ok(RaceResult {
             place,
             points,
             reaction_ms,
+            race_ms: effective_race,
             jumped,
             status: RaceStatus::Finished,
         })
@@ -201,7 +241,7 @@ impl GridPosition {
         GRID_SIZE
     }
 
-    /// Global fastest valid starts (ascending reaction_ms). Extends board TTL.
+    /// Global fastest valid races (ascending race_ms). Extends board TTL.
     pub fn leaderboard(env: Env) -> Vec<LeaderboardEntry> {
         let board = load_board(&env);
         bump_board(&env);
@@ -214,17 +254,30 @@ impl GridPosition {
     }
 }
 
-/// Rival reactions from seed; player inserted by reaction (jump → last).
-pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
-    let player_ms = if jumped { JUMP_RANK_MS } else { reaction_ms };
-    let mut times = [0u32; GRID_SIZE as usize];
-    times[0] = player_ms;
-    for i in 1..GRID_SIZE as usize {
-        times[i] = 160 + (mix(seed, 100 + i as u64) % 280) as u32;
-    }
+/// Rival race times from seed; player inserted by race_ms.
+pub fn rank_race(seed: u64, race_ms: u32) -> (u32, u32) {
     let mut better = 0u32;
     for i in 1..GRID_SIZE as usize {
-        if times[i] < player_ms {
+        let rival = rival_race_ms(seed, i as u32);
+        if rival < race_ms {
+            better += 1;
+        }
+    }
+    let place = better + 1;
+    let points = if place >= 1 && place <= 10 {
+        POINTS[(place - 1) as usize]
+    } else {
+        0
+    };
+    (place, points)
+}
+
+/// Legacy reaction grid (kept for client timing tower / tests).
+pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
+    let player_ms = if jumped { JUMP_RANK_MS } else { reaction_ms };
+    let mut better = 0u32;
+    for i in 1..GRID_SIZE as usize {
+        if rival_reaction(seed, i as u32) < player_ms {
             better += 1;
         }
     }
@@ -239,6 +292,10 @@ pub fn rank_grid(seed: u64, reaction_ms: u32, jumped: bool) -> (u32, u32) {
 
 pub fn rival_reaction(seed: u64, rival_index: u32) -> u32 {
     160 + (mix(seed, 100 + rival_index as u64) % 280) as u32
+}
+
+pub fn rival_race_ms(seed: u64, rival_index: u32) -> u32 {
+    MIN_RACE_MS + 8_000 + (mix(seed, 200 + rival_index as u64) % 55_000) as u32
 }
 
 pub fn mix(seed: u64, n: u64) -> u64 {
@@ -263,12 +320,21 @@ fn empty_season() -> SeasonBoard {
         wins: 0,
         best_place: 99,
         best_reaction_ms: 9_999,
+        best_race_ms: MAX_RACE_MS,
         races: 0,
         last_race_ledger: 0,
     }
 }
 
-fn touch_season(env: &Env, player: &Address, place: u32, points: u32, reaction_ms: u32) {
+fn touch_season(
+    env: &Env,
+    player: &Address,
+    place: u32,
+    points: u32,
+    reaction_ms: u32,
+    race_ms: u32,
+    jumped: bool,
+) {
     let key = DataKey::Season(player.clone());
     let persist = env.storage().persistent();
     let mut board = persist.get(&key).unwrap_or(empty_season());
@@ -278,8 +344,11 @@ fn touch_season(env: &Env, player: &Address, place: u32, points: u32, reaction_m
     if place < board.best_place {
         board.best_place = place;
     }
-    if reaction_ms < board.best_reaction_ms && reaction_ms > 0 {
+    if !jumped && reaction_ms < board.best_reaction_ms && reaction_ms > 0 {
         board.best_reaction_ms = reaction_ms;
+    }
+    if !jumped && race_ms < board.best_race_ms {
+        board.best_race_ms = race_ms;
     }
     if place == 1 {
         board.wins = board.wins.saturating_add(1);
@@ -311,6 +380,7 @@ fn touch_leaderboard(
     env: &Env,
     player: &Address,
     reaction_ms: u32,
+    race_ms: u32,
     team: u32,
     place: u32,
     points: u32,
@@ -319,17 +389,16 @@ fn touch_leaderboard(
     let key = DataKey::Leaderboard;
     let old = load_board(env);
 
-    // Keep one entry per player — only upgrade if this reaction is strictly better.
+    // Keep one entry per player — only upgrade if this race is strictly faster.
     let mut filtered: Vec<LeaderboardEntry> = Vec::new(env);
     let mut had_better = false;
     for i in 0..old.len() {
         let e = old.get(i).unwrap();
         if e.player == *player {
-            if reaction_ms >= e.reaction_ms {
+            if race_ms >= e.race_ms {
                 had_better = true;
                 filtered.push_back(e);
             }
-            // else drop old slower entry; we'll insert the new one
         } else {
             filtered.push_back(e);
         }
@@ -343,18 +412,19 @@ fn touch_leaderboard(
     let entry = LeaderboardEntry {
         player: player.clone(),
         reaction_ms,
+        race_ms,
         team,
         place,
         points,
         ledger: env.ledger().sequence(),
     };
 
-    // Insert sorted ascending by reaction_ms
+    // Insert sorted ascending by race_ms
     let mut next: Vec<LeaderboardEntry> = Vec::new(env);
     let mut inserted = false;
     for i in 0..filtered.len() {
         let e = filtered.get(i).unwrap();
-        if !inserted && reaction_ms < e.reaction_ms {
+        if !inserted && race_ms < e.race_ms {
             next.push_back(entry.clone());
             inserted = true;
         }
@@ -364,7 +434,6 @@ fn touch_leaderboard(
         next.push_back(entry);
     }
 
-    // Cap size
     let mut capped: Vec<LeaderboardEntry> = Vec::new(env);
     let lim = LEADERBOARD_CAP.min(next.len());
     for i in 0..lim {

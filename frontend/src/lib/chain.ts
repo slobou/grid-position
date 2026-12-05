@@ -11,8 +11,8 @@ import {
 } from "@stellar/stellar-sdk";
 import { NETWORK_HINT, signTx } from "./wallet";
 
-export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CCFUMFNVECMONXHDWNETXOZS73JEWXOD2GVMFUP5WG5ZXSL5MCNE4GGJ";
+/** Race contract (submit_race). Hardcoded so a stale Vercel NEXT_PUBLIC_* cannot pin the lights-only ID. */
+export const CONTRACT_ID = "CCSV4BQ7653PSRM7CJSUT3FKY422ZUQC2BAFBFV7VCXCFO3NKNWCIBQF";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -32,6 +32,7 @@ export type RaceResult = {
   place: number;
   points: number;
   reaction_ms: number;
+  race_ms: number;
   jumped: boolean;
   status: RaceStatus;
 };
@@ -41,6 +42,7 @@ export type SeasonBoard = {
   wins: number;
   best_place: number;
   best_reaction_ms: number;
+  best_race_ms: number;
   races: number;
   last_race_ledger: number;
 };
@@ -48,6 +50,7 @@ export type SeasonBoard = {
 export type LeaderboardEntry = {
   player: string;
   reaction_ms: number;
+  race_ms: number;
   team: number;
   place: number;
   points: number;
@@ -70,6 +73,7 @@ const ERRORS: Record<number, string> = {
   4: "Reaction too slow (max 8.000 s).",
   5: "Unknown team.",
   6: "Impossible reaction time (under 0.100 s).",
+  7: "Race time out of bounds (12s–240s).",
 };
 
 function textOf(err: unknown): string {
@@ -125,6 +129,7 @@ function mapResult(raw: Record<string, unknown>): RaceResult {
     place: Number(raw.place),
     points: Number(raw.points),
     reaction_ms: Number(raw.reaction_ms ?? 0),
+    race_ms: Number(raw.race_ms ?? 0),
     jumped: Boolean(raw.jumped),
     status: statusOf(raw.status),
   };
@@ -183,8 +188,12 @@ export async function abandonRaceOnChain(who: string) {
   return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
 }
 
-export async function submitReactionOnChain(who: string, reactionMs: number) {
-  const r = await send("submit_reaction", [addr(who), nativeToScVal(reactionMs, { type: "u32" })], who);
+export async function submitRaceOnChain(who: string, reactionMs: number, raceMs: number) {
+  const r = await send(
+    "submit_race",
+    [addr(who), nativeToScVal(reactionMs, { type: "u32" }), nativeToScVal(raceMs, { type: "u32" })],
+    who,
+  );
   return { hash: r.hash, result: mapResult(r.value as Record<string, unknown>) };
 }
 
@@ -204,11 +213,20 @@ export async function readSeason(who: string): Promise<SeasonBoard> {
       wins: Number(raw.wins ?? 0),
       best_place: Number(raw.best_place ?? 99),
       best_reaction_ms: Number(raw.best_reaction_ms ?? 9999),
+      best_race_ms: Number(raw.best_race_ms ?? 240000),
       races: Number(raw.races ?? 0),
       last_race_ledger: Number(raw.last_race_ledger ?? 0),
     };
   } catch {
-    return { points: 0, wins: 0, best_place: 99, best_reaction_ms: 9999, races: 0, last_race_ledger: 0 };
+    return {
+      points: 0,
+      wins: 0,
+      best_place: 99,
+      best_reaction_ms: 9999,
+      best_race_ms: 240000,
+      races: 0,
+      last_race_ledger: 0,
+    };
   }
 }
 
@@ -230,6 +248,7 @@ export async function readLeaderboard(source = CONTRACT_ID): Promise<Leaderboard
       return {
         player: String(r.player ?? ""),
         reaction_ms: Number(r.reaction_ms ?? 0),
+        race_ms: Number(r.race_ms ?? 0),
         team: Number(r.team ?? 0),
         place: Number(r.place ?? 0),
         points: Number(r.points ?? 0),

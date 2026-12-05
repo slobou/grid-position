@@ -615,3 +615,85 @@ a {
     transition: none !important;
   }
 }
+
+/* --- F1 broadcast polish pass --- */
+.topbar {
+  position: relative;
+}
+
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -3px;
+  width: 28%;
+  height: 3px;
+  background: linear-gradient(90deg, #fff, transparent);
+  opacity: 0.35;
+}
+
+.panel {
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  border-color: color-mix(in srgb, var(--panel-edge) 80%, var(--f1-red));
+}
+
+.btn {
+  border-radius: 5px;
+  letter-spacing: 0.06em;
+}
+
+.tower-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.tower-row.you:hover {
+  background: rgba(225, 6, 0, 0.18);
+}
+
+.banner {
+  position: relative;
+  overflow: hidden;
+}
+
+.banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 40%, rgba(255, 255, 255, 0.08) 50%, transparent 60%);
+  animation: banner-shine 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes banner-shine {
+  0% {
+    transform: translateX(-60%);
+  }
+  100% {
+    transform: translateX(60%);
+  }
+}
+
+.race-hud {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.race-hud .stat .value {
+  font-size: 18px;
+}
+
+.controls-hint {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 720px) {
+  .race-hud {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

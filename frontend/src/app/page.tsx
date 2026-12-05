@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
 import LightsRace, { type LightsPhase } from "../components/LightsRace";
+import { RaceDrive, type RaceFinish } from "../components/RaceDrive";
 import {
   abandonRaceOnChain,
   contractUrl,
@@ -12,13 +13,13 @@ import {
   readRace,
   readSeason,
   startRaceOnChain,
-  submitReactionOnChain,
+  submitRaceOnChain,
   txUrl,
   type LeaderboardEntry,
   type RaceResult,
   type SeasonBoard,
 } from "../lib/chain";
-import { JUMP_RANK_MS, buildGrid } from "../lib/rank";
+import { buildRaceGrid } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
 import { pixelCarDataUrl } from "../lib/pixelCars";
@@ -35,16 +36,25 @@ import {
 
 type Mode = "lobby" | "lights" | "racing" | "results";
 
-type LocalBest = { bestMs: number; bestPlace: number; races: number; points: number };
+type LocalBest = { bestMs: number; bestPlace: number; bestRaceMs: number; races: number; points: number };
 
 function loadLocalBest(): LocalBest {
   try {
     const raw = localStorage.getItem("f1-local-best");
-    if (raw) return JSON.parse(raw) as LocalBest;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalBest>;
+      return {
+        bestMs: parsed.bestMs ?? 9999,
+        bestPlace: parsed.bestPlace ?? 99,
+        bestRaceMs: parsed.bestRaceMs ?? 999999,
+        races: parsed.races ?? 0,
+        points: parsed.points ?? 0,
+      };
+    }
   } catch {
     /* ignore */
   }
-  return { bestMs: 9999, bestPlace: 99, races: 0, points: 0 };
+  return { bestMs: 9999, bestPlace: 99, bestRaceMs: 999999, races: 0, points: 0 };
 }
 
 function saveLocalBest(b: LocalBest) {
@@ -67,7 +77,9 @@ function CarMini({ teamId }: { teamId: number }) {
 function gapLabel(ms: number, leaderMs: number, place: number, jumped: boolean): string {
   if (jumped) return "JUMP START";
   if (place === 1) return "LEADER";
-  return `+${Math.max(0, ms - leaderMs)} ms`;
+  const gap = Math.max(0, ms - leaderMs);
+  if (gap >= 1000) return `+${(gap / 1000).toFixed(2)}s`;
+  return `+${gap} ms`;
 }
 
 function shortAddr(a: string): string {
@@ -100,7 +112,13 @@ export default function Home() {
   const [wins, setWins] = useState(0);
   const [activeOnChain, setActiveOnChain] = useState(false);
   const [muted, setMutedUi] = useState(true);
-  const [localBest, setLocalBest] = useState<LocalBest>({ bestMs: 9999, bestPlace: 99, races: 0, points: 0 });
+  const [localBest, setLocalBest] = useState<LocalBest>({
+    bestMs: 9999,
+    bestPlace: 99,
+    bestRaceMs: 999999,
+    races: 0,
+    points: 0,
+  });
   const [board, setBoard] = useState<LeaderboardEntry[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);
 
@@ -108,6 +126,7 @@ export default function Home() {
   const [lightsOut, setLightsOut] = useState(false);
   const [reactionMs, setReactionMs] = useState<number | null>(null);
   const [jumped, setJumped] = useState(false);
+  const [raceMs, setRaceMs] = useState<number | null>(null);
   const [raceProgress, setRaceProgress] = useState(0);
   const [flash, setFlash] = useState(0);
   const [result, setResult] = useState<RaceResult | null>(null);
@@ -118,7 +137,6 @@ export default function Home() {
   const [clockStart, setClockStart] = useState<number | null>(null);
   const launched = useRef(false);
   const timers = useRef<number[]>([]);
-  const raceRaf = useRef<number>(0);
   const prevLit = useRef(0);
 
   const refreshBoard = useCallback(async () => {
@@ -146,7 +164,6 @@ export default function Home() {
   const clearTimers = () => {
     timers.current.forEach((t) => window.clearTimeout(t));
     timers.current = [];
-    if (raceRaf.current) cancelAnimationFrame(raceRaf.current);
   };
 
   const refreshSeason = useCallback(async (who: string) => {
@@ -206,6 +223,7 @@ export default function Home() {
     setLightsOut(false);
     setReactionMs(null);
     setJumped(false);
+    setRaceMs(null);
     setRaceProgress(0);
     setFlash(0);
     setResult(null);
@@ -307,64 +325,75 @@ export default function Home() {
     }
   };
 
-  const recordLocal = (place: number, ms: number, points: number, wasJump: boolean) => {
+  const recordLocal = (
+    place: number,
+    ms: number,
+    raceTime: number,
+    points: number,
+    wasJump: boolean,
+  ) => {
     setLocalBest((prev) => {
       const next: LocalBest = {
         races: prev.races + 1,
         points: prev.points + points,
         bestPlace: Math.min(prev.bestPlace, place),
         bestMs: wasJump ? prev.bestMs : Math.min(prev.bestMs, ms || 9999),
+        bestRaceMs: wasJump ? prev.bestRaceMs : Math.min(prev.bestRaceMs, raceTime || 999999),
       };
       saveLocalBest(next);
       return next;
     });
   };
 
-  const finishRaceAnim = useCallback(
-    async (ms: number, wasJump: boolean) => {
-      setMode("racing");
-      const start = performance.now();
-      const duration = 4800;
-      const tick = (now: number) => {
-        const t = Math.min(1, (now - start) / duration);
-        setRaceProgress(t);
-        if (t < 1) {
-          raceRaf.current = requestAnimationFrame(tick);
-        } else {
-          setRaceProgress(1);
-          void (async () => {
-            const grid = buildGrid(seed, ms, wasJump);
-            const me = grid.find((c) => c.isPlayer);
-            let final: RaceResult = {
-              place: me?.place ?? 10,
-              points: me?.points ?? 1,
-              reaction_ms: wasJump ? 0 : ms,
-              jumped: wasJump,
-              status: "Finished",
-            };
-            if (!practice && address) {
-              try {
-                setStatus("Submitting reaction…");
-                const { hash, result: onChain } = await submitReactionOnChain(address, wasJump ? 0 : ms);
-                final = onChain;
-                setSubmitHash(hash);
-                setActiveOnChain(false);
-                await refreshSeason(address);
-              } catch (e) {
-                setError(e instanceof Error ? e.message : "Submit failed.");
-              }
-            }
-            recordLocal(final.place, final.reaction_ms, final.points, wasJump);
-            setResult(final);
-            setMode("results");
-            setStatus(wasJump ? "Jump start." : `Reaction ${ms} ms.`);
-            if (!wasJump) void refreshBoard();
-          })();
-        }
+  const completeDrive = useCallback(
+    async (finish: RaceFinish) => {
+      const wasJump = jumped;
+      const react = wasJump ? 0 : (reactionMs ?? 0);
+      setRaceMs(finish.raceMs);
+      setRaceProgress(1);
+      setBusy(true);
+      let final: RaceResult = {
+        place: finish.place,
+        points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1][finish.place - 1] ?? 0,
+        reaction_ms: react,
+        race_ms: finish.raceMs,
+        jumped: wasJump,
+        status: "Finished",
       };
-      raceRaf.current = requestAnimationFrame(tick);
+      const grid = buildRaceGrid(seed, react, finish.raceMs, wasJump);
+      const me = grid.find((c) => c.isPlayer);
+      if (me) {
+        final = {
+          ...final,
+          place: me.place,
+          points: me.points,
+          race_ms: me.raceMs,
+        };
+      }
+      if (!practice && address) {
+        try {
+          setStatus("Submitting race…");
+          const { hash, result: onChain } = await submitRaceOnChain(address, react, finish.raceMs);
+          final = onChain;
+          setSubmitHash(hash);
+          setActiveOnChain(false);
+          await refreshSeason(address);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Submit failed.");
+        }
+      }
+      recordLocal(final.place, final.reaction_ms, final.race_ms, final.points, wasJump);
+      setResult(final);
+      setMode("results");
+      setStatus(
+        wasJump
+          ? "Jump start — lock + time penalty."
+          : `Reaction ${react} ms · race ${(final.race_ms / 1000).toFixed(2)}s`,
+      );
+      if (!wasJump) void refreshBoard();
+      setBusy(false);
     },
-    [address, practice, refreshBoard, refreshSeason, seed],
+    [address, jumped, practice, reactionMs, refreshBoard, refreshSeason, seed],
   );
 
   const onLaunch = useCallback(() => {
@@ -377,7 +406,8 @@ export default function Home() {
       setLightsOut(true);
       setLitCount(0);
       playJump();
-      void finishRaceAnim(0, true);
+      setMode("racing");
+      setStatus("Jump start — drive with a lock penalty.");
       return;
     }
     const t0 = lightsOutAt.current ?? performance.now();
@@ -390,8 +420,9 @@ export default function Home() {
     setReactionMs(ms);
     setJumped(false);
     playLaunch();
-    void finishRaceAnim(ms, false);
-  }, [finishRaceAnim, lightsOut, mode]);
+    setMode("racing");
+    setStatus(`Lights out · ${ms} ms — drive ${2} laps.`);
+  }, [lightsOut, mode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -410,13 +441,14 @@ export default function Home() {
     mode === "lights" ? "lights" : mode === "racing" ? "racing" : mode === "results" ? "done" : "armed";
 
   const tower = useMemo(() => {
+    if (raceMs === null && mode !== "results") return [];
     if (reactionMs === null && !jumped) return [];
-    return buildGrid(seed, reactionMs ?? 0, jumped);
-  }, [seed, reactionMs, jumped]);
+    return buildRaceGrid(seed, reactionMs ?? 0, raceMs ?? result?.race_ms ?? 0, jumped);
+  }, [seed, reactionMs, raceMs, jumped, mode, result]);
 
   const leaderMs = useMemo(() => {
     if (!tower.length) return 0;
-    return Math.min(...tower.map((c) => (c.jumped ? JUMP_RANK_MS : c.reactionMs)));
+    return Math.min(...tower.map((c) => c.raceMs));
   }, [tower]);
 
   const team = teamById(teamId);
@@ -427,7 +459,7 @@ export default function Home() {
         <div className="brand">
           <span className="brand-kicker">Pura Vida Arcade · Stellar Testnet</span>
           <h1>F1 Lights Out</h1>
-          <p>Pick your team, watch the five red lights, launch on lights-out — reaction time ranks the drag to the line.</p>
+          <p>Pick your team, nail the lights-out launch, then race two laps on a pixel circuit — reaction boosts the getaway; jumps cost you.</p>
         </div>
         <div className="wallet-row">
           <button
@@ -510,8 +542,14 @@ export default function Home() {
             </p>
             <div className="meta-grid">
               <div className="stat">
-                <div className="label">Personal best</div>
+                <div className="label">Best react</div>
                 <div className="value">{localBest.bestMs < 9999 ? `${localBest.bestMs} ms` : "—"}</div>
+              </div>
+              <div className="stat">
+                <div className="label">Best race</div>
+                <div className="value">
+                  {localBest.bestRaceMs < 999999 ? `${(localBest.bestRaceMs / 1000).toFixed(1)}s` : "—"}
+                </div>
               </div>
               <div className="stat">
                 <div className="label">Local races</div>
@@ -546,13 +584,13 @@ export default function Home() {
             </div>
 
             <h2 className="section-title" style={{ marginTop: 22 }}>
-              Fastest Starts
+              Fastest Races
             </h2>
-            <div className="tower board-tower" role="table" aria-label="Global fastest starts leaderboard">
+            <div className="tower board-tower" role="table" aria-label="Global fastest races leaderboard">
               <div className="tower-head board-head" role="row">
                 <span>Pos</span>
                 <span>Driver</span>
-                <span>React</span>
+                <span>Race</span>
                 <span>Pts</span>
               </div>
               {boardLoading && (
@@ -565,7 +603,7 @@ export default function Home() {
               {!boardLoading && board.length === 0 && (
                 <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
                   <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
-                    No valid starts on-chain yet — be the first lights-out hero.
+                    No valid races on-chain yet — lights out, then drive.
                   </span>
                 </div>
               )}
@@ -575,7 +613,7 @@ export default function Home() {
                   const you = !!address && e.player === address;
                   return (
                     <div
-                      key={`${e.player}-${e.reaction_ms}`}
+                      key={`${e.player}-${e.race_ms}`}
                       className={`tower-row board-row${you ? " you" : ""}`}
                       style={{ ["--i" as string]: i }}
                       role="row"
@@ -590,7 +628,7 @@ export default function Home() {
                           <span className="team-name">{t.name}</span>
                         </span>
                       </span>
-                      <span className="react-time">{(e.reaction_ms / 1000).toFixed(3)}</span>
+                      <span className="react-time">{(e.race_ms / 1000).toFixed(2)}s</span>
                       <span>{e.points}</span>
                     </div>
                   );
@@ -600,7 +638,7 @@ export default function Home() {
         )}
       </AnimatePresence>
 
-      {(mode === "lights" || mode === "racing" || mode === "results") && (
+      {mode === "lights" && (
         <section className="stage">
           <LightsRace
             seed={seed}
@@ -610,10 +648,25 @@ export default function Home() {
             lightsOut={lightsOut}
             reactionMs={reactionMs}
             jumped={jumped}
-            raceProgress={mode === "results" ? 1 : raceProgress}
+            raceProgress={0}
             flash={flash}
             clockStart={clockStart}
             onLaunch={onLaunch}
+          />
+          <p className={`status-line${error ? " error" : ""}`} role="status">
+            {error || status || "Space / tap after lights out — then drive."}
+          </p>
+        </section>
+      )}
+
+      {mode === "racing" && (
+        <section className="stage panel" style={{ marginTop: 8 }}>
+          <RaceDrive
+            teamId={teamId}
+            seed={String(seed)}
+            reactionMs={reactionMs ?? 0}
+            jumped={jumped}
+            onFinish={(f) => void completeDrive(f)}
           />
           <p className={`status-line${error ? " error" : ""}`} role="status">
             {error || status}
@@ -631,10 +684,10 @@ export default function Home() {
         >
           <div className="banner">
             {result.jumped
-              ? "Jump start — last on the road"
+              ? "Jump start — penalty applied"
               : (
                 <>
-                  P{result.place} · {result.reaction_ms} ms · +
+                  P{result.place} · {result.reaction_ms} ms · {(result.race_ms / 1000).toFixed(2)}s · +
                   <CountUp value={result.points} /> pts
                 </>
               )}
@@ -646,7 +699,7 @@ export default function Home() {
             <div className="tower-head" role="row">
               <span>Pos</span>
               <span>Driver</span>
-              <span>React</span>
+              <span>Race</span>
               <span>Gap</span>
               <span>Pts</span>
             </div>
@@ -670,10 +723,10 @@ export default function Home() {
                     </span>
                   </span>
                   <span className={c.jumped ? "jump-tag" : undefined}>
-                    {c.jumped ? "JUMP START" : `${c.reactionMs} ms`}
+                    {c.jumped ? "JUMP+" : `${(c.raceMs / 1000).toFixed(2)}s`}
                   </span>
                   <span className={c.jumped ? "jump-tag" : undefined}>
-                    {gapLabel(c.reactionMs, leaderMs, c.place, c.jumped)}
+                    {gapLabel(c.raceMs, leaderMs, c.place, c.jumped)}
                   </span>
                   <span>{c.points}</span>
                 </div>
