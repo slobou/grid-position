@@ -631,7 +631,7 @@ export default function Home() {
               {!boardLoading && startsBoard.length === 0 && (
                 <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
                   <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
-                    No valid starts on {track.name} yet.
+                    No valid starts on {track.name} yet — boards are per circuit; try another track.
                   </span>
                 </div>
               )}
@@ -683,7 +683,7 @@ export default function Home() {
               {!boardLoading && board.length === 0 && (
                 <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
                   <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
-                    No valid races on {track.name} yet.
+                    No valid races on {track.name} yet — boards are per circuit; try another track.
                   </span>
                 </div>
               )}

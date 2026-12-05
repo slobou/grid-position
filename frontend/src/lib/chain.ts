@@ -17,6 +17,8 @@ export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 export const contractUrl = `https://stellar.expert/explorer/testnet/contract/${CONTRACT_ID}`;
+/** Dummy G-address for wallet-free sims — a C… contract id is not a valid Account source. */
+const SIM_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 /** Fixed temporary race window (~10 min at ~5s/ledger). */
 export const RACE_TTL_LEDGERS = 120;
@@ -324,15 +326,16 @@ export async function readGlobalWins(who: string): Promise<number> {
   }
 }
 
-export async function readPool(track = 0, source = CONTRACT_ID): Promise<number> {
+export async function readPool(track = 0, source = SIM_SOURCE): Promise<number> {
   try {
     return Number(await simulate(contract().call("pool", nativeToScVal(track, { type: "u32" })), source));
-  } catch {
+  } catch (e) {
+    console.warn("readPool failed", e);
     return 0;
   }
 }
 
-export async function readEntryFee(source = CONTRACT_ID): Promise<number> {
+export async function readEntryFee(source = SIM_SOURCE): Promise<number> {
   try {
     return Number(await simulate(contract().call("entry_fee"), source));
   } catch {
@@ -344,8 +347,8 @@ export function stroopsToXlm(s: number): string {
   return (s / 10_000_000).toFixed(2);
 }
 
-/** No wallet needed — simulate against any source (contract id works for sim). */
-export async function readLeaderboard(track = 0, source = CONTRACT_ID): Promise<LeaderboardEntry[]> {
+/** No wallet needed — simulate with a dummy G-address (never a C… contract id). */
+export async function readLeaderboard(track = 0, source = SIM_SOURCE): Promise<LeaderboardEntry[]> {
   try {
     const raw = (await simulate(
       contract().call("leaderboard", nativeToScVal(track, { type: "u32" })),
@@ -365,12 +368,13 @@ export async function readLeaderboard(track = 0, source = CONTRACT_ID): Promise<
         ledger: Number(r.ledger ?? 0),
       };
     });
-  } catch {
+  } catch (e) {
+    console.warn("readLeaderboard failed", track, e);
     return [];
   }
 }
 
-export async function readStartsLeaderboard(track = 0, source = CONTRACT_ID): Promise<StartEntry[]> {
+export async function readStartsLeaderboard(track = 0, source = SIM_SOURCE): Promise<StartEntry[]> {
   try {
     const raw = (await simulate(
       contract().call("starts_leaderboard", nativeToScVal(track, { type: "u32" })),
@@ -387,7 +391,8 @@ export async function readStartsLeaderboard(track = 0, source = CONTRACT_ID): Pr
         ledger: Number(r.ledger ?? 0),
       };
     });
-  } catch {
+  } catch (e) {
+    console.warn("readStartsLeaderboard failed", track, e);
     return [];
   }
 }
