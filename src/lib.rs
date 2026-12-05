@@ -148,6 +148,7 @@ pub enum Error {
     TooFast = 10,
     NotAdmin = 11,
     BadFee = 12,
+    BadPlace = 13,
 }
 
 #[contract]
@@ -232,11 +233,14 @@ impl GridPosition {
     }
 
     /// Finish after lights + drive. `reaction_ms == 0` is a jump start.
+    /// `place` is the live-sim finishing position (1..=GRID_SIZE), client-reported
+    /// and only bounds-checked on chain — same honesty model as race_ms.
     pub fn submit_race(
         env: Env,
         player: Address,
         reaction_ms: u32,
         race_ms: u32,
+        place: u32,
     ) -> Result<RaceResult, Error> {
         player.require_auth();
         let key = DataKey::Race(player.clone());
@@ -258,6 +262,9 @@ impl GridPosition {
         if race_ms < MIN_RACE_MS || race_ms > MAX_RACE_MS {
             return Err(Error::BadRaceTime);
         }
+        if place < 1 || place > GRID_SIZE {
+            return Err(Error::BadPlace);
+        }
 
         // Ledger wall-clock must cover claimed race duration (minus small slack).
         let elapsed = env.ledger().timestamp().saturating_sub(race.started_ts);
@@ -272,7 +279,7 @@ impl GridPosition {
         } else {
             race_ms
         };
-        let (place, points) = rank_race(race.seed, effective_race);
+        let points = POINTS[(place - 1) as usize];
 
         // Free temporary slot immediately — do not renew race TTL.
         temp.remove(&key);

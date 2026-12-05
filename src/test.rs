@@ -53,16 +53,17 @@ fn start_and_submit(
     track: u32,
     reaction: u32,
     race_ms: u32,
+    place: u32,
 ) {
     fund_player(env, token, admin, player);
     client.start_race(player, &team, &track);
     advance_for_race(env, race_ms);
-    client.submit_race(player, &reaction, &race_ms);
+    client.submit_race(player, &reaction, &race_ms, &place);
 }
 
 #[test]
 fn start_race_stores_seed_team_and_expires() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     let race = client.start_race(&player, &3, &0);
     assert_eq!(race.team, 3);
     assert!(race.seed > 0);
@@ -98,11 +99,11 @@ fn abandon_frees_slot() {
 
 #[test]
 fn impossible_reaction_rejected() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &1, &0);
     advance_for_race(&env, good_race_ms(0));
     let err = client
-        .try_submit_race(&player, &50u32, &good_race_ms(0))
+        .try_submit_race(&player, &50u32, &good_race_ms(0), &1u32)
         .err()
         .unwrap();
     assert_eq!(err, Ok(Error::ImpossibleReaction));
@@ -110,11 +111,11 @@ fn impossible_reaction_rejected() {
 
 #[test]
 fn bad_reaction_too_slow_rejected() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &1, &0);
     advance_for_race(&env, good_race_ms(0));
     let err = client
-        .try_submit_race(&player, &(MAX_REACTION_MS + 1), &good_race_ms(0))
+        .try_submit_race(&player, &(MAX_REACTION_MS + 1), &good_race_ms(0), &1u32)
         .err()
         .unwrap();
     assert_eq!(err, Ok(Error::BadReaction));
@@ -122,13 +123,37 @@ fn bad_reaction_too_slow_rejected() {
 
 #[test]
 fn bad_race_time_rejected() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &1, &0);
     advance_for_race(&env, MIN_RACE_MS);
-    let err = client.try_submit_race(&player, &200u32, &(MIN_RACE_MS - 1)).err().unwrap();
+    let err = client
+        .try_submit_race(&player, &200u32, &(MIN_RACE_MS - 1), &1u32)
+        .err()
+        .unwrap();
     assert_eq!(err, Ok(Error::BadRaceTime));
-    let err2 = client.try_submit_race(&player, &200u32, &(MAX_RACE_MS + 1)).err().unwrap();
+    let err2 = client
+        .try_submit_race(&player, &200u32, &(MAX_RACE_MS + 1), &1u32)
+        .err()
+        .unwrap();
     assert_eq!(err2, Ok(Error::BadRaceTime));
+}
+
+#[test]
+fn bad_place_rejected() {
+    let (env, _admin, _token, player, client) = setup();
+    client.start_race(&player, &1, &0);
+    let race_ms = MIN_RACE_MS + 1_000;
+    advance_for_race(&env, race_ms);
+    let err = client
+        .try_submit_race(&player, &200u32, &race_ms, &0u32)
+        .err()
+        .unwrap();
+    assert_eq!(err, Ok(Error::BadPlace));
+    let err2 = client
+        .try_submit_race(&player, &200u32, &race_ms, &(GRID_SIZE + 1))
+        .err()
+        .unwrap();
+    assert_eq!(err2, Ok(Error::BadPlace));
 }
 
 #[test]
@@ -137,25 +162,24 @@ fn too_fast_rejected() {
     client.start_race(&player, &1, &0);
     // No ledger time advance — claiming a 20s race immediately is TooFast.
     let err = client
-        .try_submit_race(&player, &200u32, &(MIN_RACE_MS + 8_000))
+        .try_submit_race(&player, &200u32, &(MIN_RACE_MS + 8_000), &1u32)
         .err()
         .unwrap();
     assert_eq!(err, Ok(Error::TooFast));
 }
 
 #[test]
-fn jump_start_ranks_worse() {
-    let (env, admin, token, player, client) = setup();
-    let race = client.start_race(&player, &0, &0);
+fn jump_start_applies_penalty_keeps_place() {
+    let (env, _admin, _token, player, client) = setup();
+    let _race = client.start_race(&player, &0, &0);
     let race_ms = MIN_RACE_MS + 5_000;
-    let (place_jump, _) = rank_race(race.seed, race_ms + JUMP_RACE_PENALTY_MS);
-    let (place_good, _) = rank_race(race.seed, MIN_RACE_MS + 1_000);
-    assert!(place_jump >= place_good);
+    let place = 7u32;
     advance_for_race(&env, race_ms);
-    let result = client.submit_race(&player, &0u32, &race_ms);
+    let result = client.submit_race(&player, &0u32, &race_ms, &place);
     assert!(result.jumped);
     assert_eq!(result.race_ms, race_ms + JUMP_RACE_PENALTY_MS);
-    assert!(result.place >= 1 && result.place <= GRID_SIZE);
+    assert_eq!(result.place, place);
+    assert_eq!(result.points, POINTS[(place - 1) as usize]);
 }
 
 #[test]
@@ -169,28 +193,69 @@ fn ranking_faster_race_beats_slower() {
 
 #[test]
 fn submit_awards_points_and_season() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &4, &0);
     let race_ms = MIN_RACE_MS + 3_000;
+    let place = 4u32;
     advance_for_race(&env, race_ms);
-    let result = client.submit_race(&player, &210u32, &race_ms);
+    let result = client.submit_race(&player, &210u32, &race_ms, &place);
     assert!(!result.jumped);
     assert_eq!(result.reaction_ms, 210);
     assert_eq!(result.race_ms, race_ms);
-    assert!(result.place >= 1 && result.place <= GRID_SIZE);
-    assert_eq!(result.points, POINTS[(result.place - 1) as usize]);
+    assert_eq!(result.place, place);
+    assert_eq!(result.points, POINTS[(place - 1) as usize]);
     let season = client.get_season(&player);
     assert_eq!(season.races, 1);
     assert_eq!(season.points, result.points);
-    assert_eq!(season.best_place, result.place);
+    assert_eq!(season.best_place, place);
     assert_eq!(season.best_reaction_ms, 210);
     assert_eq!(season.best_race_ms, race_ms);
 }
 
 #[test]
+fn submit_place_drives_payout_bps() {
+    let (env, admin, token, player, client) = setup();
+    token::StellarAssetClient::new(&env, &token).mint(&admin, &(ENTRY_FEE * 20));
+    client.fund_pool(&0u32, &(ENTRY_FEE * 10));
+    // Seed a faster board entry so P5 is not a new record (record bonus alone would pay).
+    let leader = Address::generate(&env);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &leader,
+        1,
+        0,
+        150,
+        MIN_RACE_MS + 500,
+        1,
+    );
+    client.start_race(&player, &0, &0);
+    let race_ms = MIN_RACE_MS + 8_000;
+    advance_for_race(&env, race_ms);
+    // P5 has 0 place payout bps and is not a record — no prize.
+    let result = client.submit_race(&player, &200u32, &race_ms, &5u32);
+    assert_eq!(result.place, 5);
+    assert_eq!(result.points, POINTS[4]);
+    assert_eq!(result.payout, 0);
+}
+
+#[test]
 fn finished_does_not_block_new_start() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 1, 0, 250, MIN_RACE_MS + 4_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        1,
+        0,
+        250,
+        MIN_RACE_MS + 4_000,
+        3,
+    );
     let again = client.start_race(&player, &5, &0);
     assert_eq!(again.status, RaceStatus::Active);
 }
@@ -198,7 +263,18 @@ fn finished_does_not_block_new_start() {
 #[test]
 fn season_ttl_written() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 2, 0, 180, MIN_RACE_MS + 2_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        2,
+        0,
+        180,
+        MIN_RACE_MS + 2_000,
+        3,
+    );
     assert!(env.as_contract(&client.address, || {
         env.storage()
             .persistent()
@@ -224,9 +300,42 @@ fn leaderboard_orders_by_race_ms() {
     let a = Address::generate(&env);
     let b = Address::generate(&env);
     let c = Address::generate(&env);
-    start_and_submit(&env, &client, &token, &admin, &a, 0, 0, 300, MIN_RACE_MS + 20_000);
-    start_and_submit(&env, &client, &token, &admin, &b, 1, 0, 150, MIN_RACE_MS + 5_000);
-    start_and_submit(&env, &client, &token, &admin, &c, 2, 0, 220, MIN_RACE_MS + 12_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &a,
+        0,
+        0,
+        300,
+        MIN_RACE_MS + 20_000,
+        8,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &b,
+        1,
+        0,
+        150,
+        MIN_RACE_MS + 5_000,
+        1,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &c,
+        2,
+        0,
+        220,
+        MIN_RACE_MS + 12_000,
+        3,
+    );
     let board = client.leaderboard(&0u32);
     assert_eq!(board.len(), 3);
     assert_eq!(board.get(0).unwrap().race_ms, MIN_RACE_MS + 5_000);
@@ -234,27 +343,84 @@ fn leaderboard_orders_by_race_ms() {
     assert_eq!(board.get(2).unwrap().race_ms, MIN_RACE_MS + 20_000);
     assert_eq!(board.get(0).unwrap().team, 1);
     assert_eq!(board.get(0).unwrap().reaction_ms, 150);
+    assert_eq!(board.get(0).unwrap().place, 1);
 }
 
 #[test]
 fn leaderboard_one_entry_per_player_keeps_best() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 3, 0, 280, MIN_RACE_MS + 15_000);
-    start_and_submit(&env, &client, &token, &admin, &player, 5, 0, 190, MIN_RACE_MS + 6_000);
-    start_and_submit(&env, &client, &token, &admin, &player, 5, 0, 250, MIN_RACE_MS + 10_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        3,
+        0,
+        280,
+        MIN_RACE_MS + 15_000,
+        5,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        5,
+        0,
+        190,
+        MIN_RACE_MS + 6_000,
+        2,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        5,
+        0,
+        250,
+        MIN_RACE_MS + 10_000,
+        4,
+    );
     let board = client.leaderboard(&0u32);
     assert_eq!(board.len(), 1);
     assert_eq!(board.get(0).unwrap().race_ms, MIN_RACE_MS + 6_000);
     assert_eq!(board.get(0).unwrap().reaction_ms, 190);
     assert_eq!(board.get(0).unwrap().team, 5);
+    assert_eq!(board.get(0).unwrap().place, 2);
 }
 
 #[test]
 fn jump_starts_excluded_from_leaderboard() {
     let (env, admin, token, player, client) = setup();
     let other = Address::generate(&env);
-    start_and_submit(&env, &client, &token, &admin, &player, 0, 0, 0, MIN_RACE_MS + 5_000);
-    start_and_submit(&env, &client, &token, &admin, &other, 2, 0, 200, MIN_RACE_MS + 8_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        0,
+        0,
+        0,
+        MIN_RACE_MS + 5_000,
+        3,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &other,
+        2,
+        0,
+        200,
+        MIN_RACE_MS + 8_000,
+        4,
+    );
     let board = client.leaderboard(&0u32);
     assert_eq!(board.len(), 1);
     assert_eq!(board.get(0).unwrap().player, other);
@@ -275,6 +441,7 @@ fn leaderboard_caps_at_ten() {
             0,
             120 + i * 10,
             MIN_RACE_MS + 1_000 + i * 1_000,
+            (i % 10) + 1,
         );
     }
     let board = client.leaderboard(&0u32);
@@ -286,7 +453,18 @@ fn leaderboard_caps_at_ten() {
 #[test]
 fn bump_leaderboard_extends_ttl() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 1, 0, 175, MIN_RACE_MS + 4_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        1,
+        0,
+        175,
+        MIN_RACE_MS + 4_000,
+        3,
+    );
     client.bump_leaderboard(&0u32);
     assert!(env.as_contract(&client.address, || {
         env.storage().persistent().has(&DataKey::Leaderboard(0))
@@ -300,9 +478,42 @@ fn starts_leaderboard_orders_by_reaction() {
     let a = Address::generate(&env);
     let b = Address::generate(&env);
     let c = Address::generate(&env);
-    start_and_submit(&env, &client, &token, &admin, &a, 0, 0, 300, MIN_RACE_MS + 20_000);
-    start_and_submit(&env, &client, &token, &admin, &b, 1, 0, 150, MIN_RACE_MS + 25_000);
-    start_and_submit(&env, &client, &token, &admin, &c, 2, 0, 220, MIN_RACE_MS + 18_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &a,
+        0,
+        0,
+        300,
+        MIN_RACE_MS + 20_000,
+        6,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &b,
+        1,
+        0,
+        150,
+        MIN_RACE_MS + 25_000,
+        2,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &c,
+        2,
+        0,
+        220,
+        MIN_RACE_MS + 18_000,
+        4,
+    );
     let starts = client.starts_leaderboard(&0u32);
     assert_eq!(starts.len(), 3);
     assert_eq!(starts.get(0).unwrap().reaction_ms, 150);
@@ -314,9 +525,42 @@ fn starts_leaderboard_orders_by_reaction() {
 #[test]
 fn starts_board_keeps_best_reaction_per_player() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 3, 0, 280, MIN_RACE_MS + 15_000);
-    start_and_submit(&env, &client, &token, &admin, &player, 5, 0, 190, MIN_RACE_MS + 20_000);
-    start_and_submit(&env, &client, &token, &admin, &player, 5, 0, 250, MIN_RACE_MS + 10_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        3,
+        0,
+        280,
+        MIN_RACE_MS + 15_000,
+        5,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        5,
+        0,
+        190,
+        MIN_RACE_MS + 20_000,
+        2,
+    );
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        5,
+        0,
+        250,
+        MIN_RACE_MS + 10_000,
+        3,
+    );
     let starts = client.starts_leaderboard(&0u32);
     assert_eq!(starts.len(), 1);
     assert_eq!(starts.get(0).unwrap().reaction_ms, 190);
@@ -332,7 +576,7 @@ fn bad_track_rejected() {
 
 #[test]
 fn race_expires_after_window_blocks_submit() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     let race = client.start_race(&player, &0, &0);
     assert_eq!(race.expires_at, env.ledger().sequence() + RACE_TTL);
     env.ledger().with_mut(|l| {
@@ -340,7 +584,7 @@ fn race_expires_after_window_blocks_submit() {
         l.timestamp += 600;
     });
     let err = client
-        .try_submit_race(&player, &200u32, &(MIN_RACE_MS + 1_000))
+        .try_submit_race(&player, &200u32, &(MIN_RACE_MS + 1_000), &1u32)
         .err()
         .unwrap();
     // Temporary entry is purged with the window (NoActiveRace) or still present
@@ -354,7 +598,18 @@ fn race_expires_after_window_blocks_submit() {
 #[test]
 fn season_survives_race_expiry() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 2, 0, 180, MIN_RACE_MS + 2_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        2,
+        0,
+        180,
+        MIN_RACE_MS + 2_000,
+        3,
+    );
     let season = client.get_season(&player);
     assert_eq!(season.races, 1);
     // Start a race and let it expire — season must remain.
@@ -363,7 +618,7 @@ fn season_survives_race_expiry() {
         l.sequence_number += RACE_TTL + 5;
         l.timestamp += 700;
     });
-    let _ = client.try_submit_race(&player, &200u32, &(MIN_RACE_MS + 1_000));
+    let _ = client.try_submit_race(&player, &200u32, &(MIN_RACE_MS + 1_000), &1u32);
     let season2 = client.get_season(&player);
     assert_eq!(season2.races, 1);
     assert_eq!(season2.points, season.points);
@@ -371,7 +626,7 @@ fn season_survives_race_expiry() {
 
 #[test]
 fn instance_ttl_extended_on_write() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &0, &0);
     let ttl = env.as_contract(&client.address, || env.storage().instance().get_ttl());
     assert!(ttl >= INSTANCE_TTL_THRESHOLD);
@@ -379,7 +634,7 @@ fn instance_ttl_extended_on_write() {
 
 #[test]
 fn race_ttl_is_fixed_window() {
-    let (env, admin, token, player, client) = setup();
+    let (env, _admin, _token, player, client) = setup();
     client.start_race(&player, &0, &0);
     let ttl = env.as_contract(&client.address, || {
         env.storage()
@@ -392,7 +647,18 @@ fn race_ttl_is_fixed_window() {
 #[test]
 fn board_ttl_extended_when_below_threshold() {
     let (env, admin, token, player, client) = setup();
-    start_and_submit(&env, &client, &token, &admin, &player, 1, 0, 175, MIN_RACE_MS + 4_000);
+    start_and_submit(
+        &env,
+        &client,
+        &token,
+        &admin,
+        &player,
+        1,
+        0,
+        175,
+        MIN_RACE_MS + 4_000,
+        3,
+    );
     // Age the ledger so remaining TTL falls under threshold, then bump.
     env.ledger().with_mut(|l| {
         l.sequence_number += BOARD_TTL_EXTEND_TO - BOARD_TTL_THRESHOLD + 10;
@@ -425,7 +691,8 @@ fn entry_fee_goes_to_pool_and_payout_capped() {
     assert_eq!(client.pool(&0u32), ENTRY_FEE * 11); // seed + entry
     let race_ms = MIN_RACE_MS + 1_000;
     advance_for_race(&env, race_ms);
-    let result = client.submit_race(&player, &150u32, &race_ms);
+    let result = client.submit_race(&player, &150u32, &race_ms, &1u32);
+    assert_eq!(result.place, 1);
     assert!(result.payout > 0);
     let after = token::TokenClient::new(&env, &token).balance(&player);
     // Spent entry, received payout
@@ -440,7 +707,7 @@ fn payout_zero_when_pool_empty_except_entries() {
     client.start_race(&player, &1, &0);
     let race_ms = MIN_RACE_MS + 2_000;
     advance_for_race(&env, race_ms);
-    let result = client.submit_race(&player, &200u32, &race_ms);
+    let result = client.submit_race(&player, &200u32, &race_ms, &1u32);
     // Cap = 35% of 1 XLM entry; P1 want = 0.5 XLM → pay 0.35 XLM
     assert!(result.payout > 0);
     assert!(result.payout <= ENTRY_FEE * POOL_PAYOUT_CAP_BPS / 10_000);

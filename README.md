@@ -3,7 +3,7 @@
 **Live:** https://grid-position-six.vercel.app  
 **Repo:** https://github.com/slobou/grid-position  
 
-Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then race on-grid lights-out on a chosen circuit (Monza/Silverstone/Interlagos/Monaco/Suzuka homage) with follow-cam + minimap. Reaction time boosts your launch; race time ranks you against a seeded grid and fills the on-chain board.
+Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then race on-grid lights-out on a chosen circuit (Monza/Silverstone/Interlagos/Monaco/Suzuka homage) with follow-cam + minimap. Reaction time boosts your launch; your live finishing place and race time go on-chain and fill the board.
 
 ## How to play
 
@@ -13,17 +13,17 @@ Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team
 4. Five red lights come on one by one, then a random hold, then **lights out**.
 5. Press **Space**, click, or tap as soon as the lights go out (live reaction timer).
 6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Full 10-car grid. You start at the **back**. Finish and submit **before the on-chain window expires**.
-7. Results: board place, reaction, race time, F1 points (25…1), optional XLM payout, and a transaction link.
+7. Results: live-sim classification tower, reaction, race time, F1 points (25…1), optional XLM payout, and a transaction link.
 8. Check **Fastest Starts** and **Fastest Races** per track on the home page.
 
 ### Honesty: what the chain trusts
 
-The browser sim is the fun race (physics, AI, live P/Gap). When you submit:
+The browser sim is the race of record. When you finish, the client builds a classification from each car’s actual finish time (or a projected time if they have not finished yet), then submits:
 
-- **`reaction_ms` and `race_ms` are client-reported.** The contract only sanity-checks bounds (reaction ≥ 100 ms or jump=0; race 12–240s), **TooFast** vs ledger timestamp since `start_race`, and the fixed race TTL window.
-- **Board place / points** come from ranking your reported `race_ms` against **seed-derived rival times** (`rival_race_ms`), not from the live AI cars you overtook on screen. Mid-race position can differ from board place — the results tower says so.
-- Jump starts add **+2s** on-chain (and in the seeded tower). Leaderboards exclude jumps.
-- Prize payouts use that **board place** (and a record bonus), so they inherit the same client-report model.
+- **`reaction_ms`, `race_ms`, and `place` are client-reported.** The contract sanity-checks bounds (reaction ≥ 100 ms or jump=0; race 12–240s; place 1..=10), **TooFast** vs ledger timestamp since `start_race`, and the fixed race TTL window. It does **not** re-simulate the pack.
+- **Tower / points / payouts** all use that submitted `place` (F1 points 25…1; prize bps by place + optional record bonus). The results tower is the live field, not a seed-ranked rival board.
+- Jump starts add **+2s** to race time on-chain. Leaderboards exclude jumps.
+- **Retire (DNF)** classifies you last with no time, no points, and no prize. On-chain it only calls `abandon_race` (entry stays in the pool; nothing is written to the boards).
 
 ### Prize pool (Testnet XLM)
 
@@ -69,4 +69,4 @@ The browser sim is the fun race (physics, AI, live P/Gap). When you submit:
 cargo test
 ```
 
-30 tests including TTL, TooFast, expiry, and prize-pool entry/payout cap.
+32+ tests including TTL, TooFast, BadPlace, expiry, sim place → points/payout, and prize-pool entry/payout cap.

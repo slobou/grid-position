@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
-import { RaceDrive, type RaceFinish } from "../components/RaceDrive";
+import { RaceDrive, type ClassRow, type RaceFinish } from "../components/RaceDrive";
 import {
   abandonRaceOnChain,
   contractUrl,
@@ -25,7 +25,7 @@ import {
   type SeasonBoard,
   type StartEntry,
 } from "../lib/chain";
-import { buildRaceGrid, JUMP_RACE_PENALTY_MS } from "../lib/rank";
+import { JUMP_RACE_PENALTY_MS, towerFromSimField } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
 import { TRACKS, trackById } from "../lib/tracks";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
@@ -72,7 +72,14 @@ function CarMini({ teamId }: { teamId: number }) {
   return <img className="team-car" src={src} alt="" width={96} height={36} />;
 }
 
-function gapLabel(ms: number, leaderMs: number, place: number, jumped: boolean): string {
+function gapLabel(
+  ms: number,
+  leaderMs: number,
+  place: number,
+  jumped: boolean,
+  dnf?: boolean,
+): string {
+  if (dnf) return "DNF";
   if (jumped) return "JUMP START";
   if (place === 1) return "LEADER";
   const gap = Math.max(0, ms - leaderMs);
@@ -127,6 +134,7 @@ export default function Home() {
   const [windowExpired, setWindowExpired] = useState(false);
   const [poolStroops, setPoolStroops] = useState(0);
   const [simPlace, setSimPlace] = useState<number | null>(null);
+  const [simField, setSimField] = useState<ClassRow[]>([]);
 
   const refreshBoard = useCallback(async () => {
     setBoardLoading(true);
@@ -210,6 +218,8 @@ export default function Home() {
     setReactionMs(null);
     setRaceMs(null);
     setJumped(false);
+    setSimPlace(null);
+    setSimField([]);
     try {
       await unlockAudio();
       if (asPractice || !address) {
@@ -320,6 +330,7 @@ export default function Home() {
       setReactionMs(react);
       setRaceMs(finish.raceMs);
       setSimPlace(finish.place);
+      setSimField(finish.field);
       setBusy(true);
 
       if (finish.dnf) {
@@ -332,11 +343,12 @@ export default function Home() {
             setError(e instanceof Error ? e.message : "Abandon failed.");
           }
         }
+        // Abandon only — no submit_race, no board time, no points/prize.
         setResult({
           place: finish.place,
           points: 0,
           reaction_ms: react,
-          race_ms: finish.raceMs,
+          race_ms: 0,
           jumped: wasJump,
           status: "Finished",
           payout: 0,
@@ -352,22 +364,20 @@ export default function Home() {
         return;
       }
 
-      // Player race_ms is always the sim clock (finish.raceMs). Board place uses the
-      // same seed formula as the contract — not live AI order (which can differ).
+      // Place + race_ms come from the live sim field. Contract stores that place
+      // (bounds-checked) and pays from it — same honesty model as race_ms.
+      const place = Math.max(1, Math.min(10, finish.place));
       let final: RaceResult = {
-        place: finish.place,
-        points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1][finish.place - 1] ?? 0,
+        place,
+        points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1][place - 1] ?? 0,
         reaction_ms: react,
-        race_ms: finish.raceMs,
+        race_ms: wasJump
+          ? Math.min(240_000, finish.raceMs + JUMP_RACE_PENALTY_MS)
+          : finish.raceMs,
         jumped: wasJump,
         status: "Finished",
         payout: 0,
       };
-      const grid = buildRaceGrid(seed, react, finish.raceMs, wasJump);
-      const me = grid.find((c) => c.isPlayer);
-      if (me) {
-        final = { ...final, place: me.place, points: me.points, race_ms: me.raceMs };
-      }
       if (!practice && address) {
         try {
           if (windowExpired) {
@@ -378,6 +388,7 @@ export default function Home() {
             address,
             react,
             finish.raceMs,
+            place,
             startedTs,
           );
           final = onChain;
@@ -409,17 +420,19 @@ export default function Home() {
       if (!wasJump) void refreshBoard();
       setBusy(false);
     },
-    [address, practice, refreshBoard, refreshSeason, seed, startedTs, windowExpired],
+    [address, practice, refreshBoard, refreshSeason, startedTs, windowExpired],
   );
 
   const tower = useMemo(() => {
-    if (raceMs === null || mode !== "results") return [];
-    return buildRaceGrid(seed, reactionMs ?? 0, raceMs, jumped);
-  }, [seed, reactionMs, raceMs, jumped, mode]);
+    if (mode !== "results" || !simField.length) return [];
+    return towerFromSimField(simField, reactionMs ?? 0, jumped);
+  }, [simField, reactionMs, jumped, mode]);
 
   const leaderMs = useMemo(() => {
     if (!tower.length) return 0;
-    return Math.min(...tower.map((c) => c.raceMs));
+    const timed = tower.filter((c) => !c.dnf && c.raceMs > 0);
+    if (!timed.length) return 0;
+    return Math.min(...timed.map((c) => c.raceMs));
   }, [tower]);
 
   const team = teamById(teamId);
@@ -749,17 +762,23 @@ export default function Home() {
             Timing tower
           </h2>
           <p className="status-line" style={{ marginBottom: 10 }}>
-            Your time is the sim clock
-            {raceMs != null ? ` (${(raceMs / 1000).toFixed(2)}s` : ""}
-            {jumped ? ` + ${JUMP_RACE_PENALTY_MS / 1000}s jump → board ${(
-              Math.min(240_000, (raceMs ?? 0) + JUMP_RACE_PENALTY_MS) / 1000
-            ).toFixed(2)}s)` : raceMs != null ? ")" : ""}
-            . Rival times and board place use the on-chain seed formula (same as the contract)
-            {simPlace != null && result && simPlace !== result.place
-              ? ` — live sim finish was P${simPlace}, board rank P${result.place}`
-              : ""}
-            . Mid-race P/Gap is the live pack, not this seeded tower.
-            {result && result.payout > 0 ? ` Payout ${stroopsToXlm(result.payout)} XLM.` : ""}
+            {status.includes("DNF") ? (
+              <>
+                DNF — classified last, no race time, no points or prize. On-chain race was
+                abandoned (nothing written to the boards).
+              </>
+            ) : (
+              <>
+                Classification matches the live sim (actual finish times, or projected if a car
+                had not finished when you did)
+                {raceMs != null ? ` — your clock ${(raceMs / 1000).toFixed(2)}s` : ""}
+                {jumped ? ` + ${JUMP_RACE_PENALTY_MS / 1000}s jump penalty` : ""}
+                {simPlace != null ? ` · P${simPlace}` : ""}
+                . Submitted place and payouts follow this tower
+                {result && result.payout > 0 ? ` · payout ${stroopsToXlm(result.payout)} XLM` : ""}
+                .
+              </>
+            )}
           </p>
           <div className="tower" role="table" aria-label="Race results">
             <div className="tower-head" role="row">
@@ -770,7 +789,11 @@ export default function Home() {
               <span>Pts</span>
             </div>
             {tower.map((c, i) => {
-              const t = c.isPlayer ? team : rivalTeam(teamId, c.index);
+              const t = c.isPlayer
+                ? team
+                : c.team != null
+                  ? teamById(c.team)
+                  : rivalTeam(teamId, c.index);
               return (
                 <div
                   key={c.index}
@@ -788,11 +811,11 @@ export default function Home() {
                       <span className="team-name">{t.name}</span>
                     </span>
                   </span>
-                  <span className={c.jumped ? "jump-tag" : undefined}>
-                    {c.jumped ? "JUMP+" : `${(c.raceMs / 1000).toFixed(2)}s`}
+                  <span className={c.dnf || c.jumped ? "jump-tag" : undefined}>
+                    {c.dnf ? "DNF" : c.jumped ? "JUMP+" : `${(c.raceMs / 1000).toFixed(2)}s`}
                   </span>
-                  <span className={c.jumped ? "jump-tag" : undefined}>
-                    {gapLabel(c.raceMs, leaderMs, c.place, c.jumped)}
+                  <span className={c.dnf || c.jumped ? "jump-tag" : undefined}>
+                    {gapLabel(c.raceMs, leaderMs, c.place, c.jumped, c.dnf)}
                   </span>
                   <span>{c.points}</span>
                 </div>

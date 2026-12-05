@@ -47,6 +47,16 @@ const CAR_DRAW_W = 44;
 
 type Keys = { up: boolean; down: boolean; left: boolean; right: boolean };
 
+export type ClassRow = {
+  place: number;
+  team: number;
+  timeMs: number;
+  you: boolean;
+  dnf?: boolean;
+  /** True when time was projected (car had not finished yet). */
+  projected?: boolean;
+};
+
 export type RaceFinish = {
   raceMs: number;
   place: number;
@@ -55,6 +65,8 @@ export type RaceFinish = {
   reactionMs: number;
   jumped: boolean;
   dnf?: boolean;
+  /** Live-sim classification (actual or projected finish times). */
+  field: ClassRow[];
 };
 
 type Props = {
@@ -85,6 +97,8 @@ type CarState = {
 type Phase = "lights" | "racing" | "classification";
 
 const MAX_SPEED = 268;
+/** AI leaders may briefly exceed human top speed on straights. */
+const AI_MAX_SPEED_MULT = 1.12;
 const MAX_REVERSE = 95;
 const ACCEL = 200;
 const BRAKE = 360;
@@ -149,6 +163,8 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
   const offTrackMs = useRef(0);
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
+  /** In-effect finisher so Retire uses the same classify path. */
+  const requestFinishRef = useRef<(elapsed: number, dnf: boolean) => void>(() => {});
   const timers = useRef<number[]>([]);
 
   const [hud, setHud] = useState({
@@ -164,9 +180,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     phase: "lights" as Phase,
     reactLive: 0,
   });
-  const [classification, setClassification] = useState<
-    { place: number; team: number; timeMs: number; you: boolean; dnf?: boolean }[] | null
-  >(null);
+  const [classification, setClassification] = useState<ClassRow[] | null>(null);
 
   const trackName = trackById(trackId).name;
 
@@ -322,7 +336,8 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       }
       for (let i = 1; i < cars.current.length; i++) {
         const ai = cars.current[i]!;
-        ai.speed = 55 + mixSeed(seedBig, 200 + i) * 35;
+        // Hot launch — pack clears the first sector ahead of a timid getaway.
+        ai.speed = 78 + mixSeed(seedBig, 200 + i) * 42;
       }
     };
 
@@ -332,38 +347,83 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     let last = performance.now();
     let hudAcc = 0;
 
-    const finishRace = (orderCars: CarState[], elapsed: number, dnf: boolean) => {
+    /** Actual finishMs, or project unfinished cars from raceDist vs elapsed.
+     *  DNF is always classified last — never ranked by projected distance. */
+    const classifySim = (elapsed: number, dnf: boolean): ClassRow[] => {
+      const rows = cars.current.map((c) => {
+        const you = !c.ai;
+        if (dnf && you) {
+          return {
+            place: 0,
+            team: c.team,
+            timeMs: 0,
+            you: true,
+            dnf: true,
+            projected: false,
+          };
+        }
+        let timeMs: number;
+        let projected = false;
+        if (c.finished) {
+          timeMs = c.finishMs;
+        } else {
+          projected = true;
+          const dist = Math.max(0.02, Math.min(LAPS, c.raceDist));
+          timeMs = Math.floor((elapsed * LAPS) / dist);
+          timeMs = Math.max(timeMs, Math.floor(elapsed) + 400);
+        }
+        return {
+          place: 0,
+          team: c.team,
+          timeMs,
+          you,
+          dnf: false,
+          projected,
+        };
+      });
+      rows.sort((a, b) => {
+        if (a.dnf !== b.dnf) return a.dnf ? 1 : -1;
+        return a.timeMs - b.timeMs || (a.you ? -1 : 1);
+      });
+      rows.forEach((r, i) => {
+        r.place = i + 1;
+      });
+      for (const r of rows) {
+        const car = cars.current.find((c) => c.team === r.team && c.ai === !r.you);
+        if (car) car.place = r.place;
+      }
+      return rows;
+    };
+
+    const finishRace = (elapsed: number, dnf: boolean) => {
       if (finishedRef.current) return;
       finishedRef.current = true;
       stopEngine();
       stopMusic();
       phaseRef.current = "classification";
       const player = cars.current[0]!;
+      const field = classifySim(elapsed, dnf);
       if (!dnf) playFinishFanfare();
-      setClassification(
-        orderCars.map((c) => ({
-          place: c.place,
-          team: c.team,
-          timeMs: c.finished ? c.finishMs : Math.floor(elapsed),
-          you: !c.ai,
-          dnf: dnf && !c.ai,
-        })),
-      );
+      setClassification(field);
+      const you = field.find((r) => r.you)!;
+      // DNF records no race time — abandon on chain; tower shows DNF.
       const raceMs = dnf
-        ? Math.max(MIN_RACE_MS, Math.min(MAX_RACE_MS, Math.floor(elapsed)))
-        : Math.max(MIN_RACE_MS, Math.min(MAX_RACE_MS, player.finishMs));
+        ? 0
+        : Math.max(MIN_RACE_MS, Math.min(MAX_RACE_MS, player.finishMs || you.timeMs));
       window.setTimeout(() => {
         onFinishRef.current({
           raceMs,
-          place: dnf ? cars.current.length : player.place,
+          place: you.place,
           lap: Math.min(LAPS, Math.floor(Math.max(0, player.raceDist)) + 1),
           offTrackMs: Math.floor(offTrackMs.current),
           reactionMs: reactionMsRef.current,
           jumped: jumpedRef.current,
           dnf,
+          field,
         });
       }, dnf ? 900 : 2200);
     };
+    requestFinishRef.current = finishRace;
 
     const list = cars.current;
 
@@ -397,8 +457,9 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
           c.lastProgress = proj.progress;
 
           if (c.ai) {
-            const lookFar = sampleAhead(builtNow, proj.progress, 160 + mixSeed(seedBig, 20 + i) * 40);
-            const lookNear = sampleAhead(builtNow, proj.progress, 70);
+            const lookFar = sampleAhead(builtNow, proj.progress, 190 + mixSeed(seedBig, 20 + i) * 50);
+            const lookNear = sampleAhead(builtNow, proj.progress, 85);
+            const lookBrake = sampleAhead(builtNow, proj.progress, 260);
             const linePull = sampleAt(builtNow, proj.progress + 0.006);
             // Defend / attack vs player
             const gap = playerRef.raceDist - c.raceDist;
@@ -412,14 +473,15 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
             const aimX = lookFar.x * 0.45 + lookNear.x * 0.25 + (linePull.x + linePull.nx * lane) * 0.3;
             const aimY = lookFar.y * 0.45 + lookNear.y * 0.25 + (linePull.y + linePull.ny * lane) * 0.3;
             const angErr = normAngle(Math.atan2(aimY - c.y, aimX - c.x) - c.angle);
-            // Near human pace with small per-team variance — hard to beat.
-            const skill = 1.0 + mixSeed(seedBig, 70 + i) * 0.08;
-            const bend = Math.max(lookNear.bend, lookFar.bend, sampleAhead(builtNow, proj.progress, 240).bend);
+            // Clean human lap ≈ mid-pack; leaders ~1.08–1.12 need a near-perfect drive to beat.
+            const skill = 1.02 + mixSeed(seedBig, 70 + i) * 0.1;
+            const bend = Math.max(lookNear.bend, lookFar.bend, lookBrake.bend);
+            // Carry more corner speed than the old 0.40 scrub — still punish late braking.
             const targetSpeed =
-              MAX_SPEED * skill * (1 - bend * 0.4) * (onGrass ? 0.4 : 1) * (onCurb ? 0.9 : 1);
-            if (c.speed < targetSpeed - 4) c.speed += ACCEL * 1.05 * dt;
-            else if (c.speed > targetSpeed + 3) c.speed -= BRAKE * (0.55 + bend * 0.45) * dt;
-            c.angle += Math.max(-STEER_RATE * 1.2, Math.min(STEER_RATE * 1.2, angErr * 4.0)) * dt;
+              MAX_SPEED * skill * (1 - bend * 0.24) * (onGrass ? 0.4 : 1) * (onCurb ? 0.92 : 1);
+            if (c.speed < targetSpeed - 3) c.speed += ACCEL * 1.16 * dt;
+            else if (c.speed > targetSpeed + 2) c.speed -= BRAKE * (0.7 + bend * 0.48) * dt;
+            c.angle += Math.max(-STEER_RATE * 1.32, Math.min(STEER_RATE * 1.32, angErr * 4.3)) * dt;
             c.speed = Math.max(0, c.speed);
           } else if (lockLeft > 0) {
             if (c.speed > 0) c.speed = Math.max(0, c.speed - BRAKE * dt);
@@ -482,7 +544,10 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
             else c.speed += GRASS_DRAG * 0.6 * dt;
           }
 
-          const maxFwd = MAX_SPEED * (onGrass ? 0.55 : 1);
+          const aiSkill = c.ai ? 1.02 + mixSeed(seedBig, 70 + i) * 0.1 : 1;
+          const maxFwd =
+            MAX_SPEED *
+            (onGrass ? 0.55 : c.ai ? Math.min(AI_MAX_SPEED_MULT, aiSkill) : 1);
           c.speed = Math.max(-MAX_REVERSE, Math.min(maxFwd, c.speed));
           c.x += Math.cos(c.angle) * c.speed * dt;
           c.y += Math.sin(c.angle) * c.speed * dt;
@@ -524,17 +589,17 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
             }
           }
 
-          // Stuck detector → snap back to racing line
-          if (!c.ai) {
-            if (Math.abs(c.speed) < 10 && Math.abs(dProg) < 0.0004) c.stuck += dt;
-            else c.stuck = 0;
-            if (c.stuck >= STUCK_RESET_S) {
-              const reset = worldFromProgress(builtNow, proj.progress, 0);
-              c.x = reset.x;
-              c.y = reset.y;
-              c.angle = reset.angle;
-              c.speed = 40;
-              c.stuck = 0;
+          // Stuck detector → snap back to racing line (player + AI so the pack stays hot)
+          if (Math.abs(c.speed) < 12 && Math.abs(dProg) < 0.0005) c.stuck += dt;
+          else c.stuck = 0;
+          if (c.stuck >= (c.ai ? STUCK_RESET_S * 0.75 : STUCK_RESET_S)) {
+            const reset = worldFromProgress(builtNow, Math.max(proj.progress, c.lastProgress), 0);
+            c.x = reset.x;
+            c.y = reset.y;
+            c.angle = reset.angle;
+            c.speed = c.ai ? 90 : 40;
+            c.stuck = 0;
+            if (!c.ai) {
               onStatus?.("Auto-reset to racing line.");
               playCollision();
             }
@@ -604,9 +669,9 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
         }
 
         if (player.finished && !finishedRef.current) {
-          finishRace(orderCars, elapsed, false);
+          finishRace(elapsed, false);
         } else if (elapsed > MAX_RACE_MS && !finishedRef.current) {
-          finishRace(orderCars, elapsed, false);
+          finishRace(elapsed, false);
         }
       } else if (phase === "lights") {
         // Frame the whole grid — bias slightly ahead so the circuit fills the view
@@ -790,8 +855,46 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
           phase: phaseRef.current,
         };
       },
+      field: () =>
+        cars.current.map((c) => ({
+          team: c.team,
+          ai: c.ai,
+          place: c.place,
+          raceDist: +c.raceDist.toFixed(3),
+          speed: Math.round(c.speed),
+          finished: c.finished,
+        })),
       setKeys: (k: Partial<Keys>) => Object.assign(keys.current, k),
       launch: () => tryLaunch(),
+      /** Playtest helper: throttle + steer toward a clean racing line. */
+      assistTick: () => {
+        const c = cars.current[0];
+        const builtNow = builtRef.current;
+        if (!c || !builtNow || phaseRef.current !== "racing") return null;
+        let proj = projectPoint(builtNow, c.x, c.y);
+        // Snap back toward the racing line so headless playtests measure pace, not recovery.
+        if (Math.abs(proj.lateral) > 8) {
+          c.x -= proj.sample.nx * proj.lateral * 0.35;
+          c.y -= proj.sample.ny * proj.lateral * 0.35;
+          proj = projectPoint(builtNow, c.x, c.y);
+          const trackAng = Math.atan2(proj.sample.ty, proj.sample.tx);
+          c.angle = normAngle(c.angle + normAngle(trackAng - c.angle) * 0.45);
+        }
+        const look = sampleAhead(builtNow, proj.progress, 150);
+        const aim = Math.atan2(look.y - c.y, look.x - c.x);
+        const err = normAngle(aim - c.angle);
+        keys.current.up = true;
+        keys.current.down = false;
+        keys.current.left = err < -0.06;
+        keys.current.right = err > 0.06;
+        return { place: c.place, raceDist: c.raceDist, err, lateral: proj.lateral };
+      },
+      retire: () => {
+        if (phaseRef.current !== "racing" || finishedRef.current) return false;
+        const elapsed = performance.now() - raceStartedAt.current;
+        finishRace(elapsed, true);
+        return true;
+      },
     };
 
     raf.current = requestAnimationFrame(tick);
@@ -809,39 +912,10 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
 
   const retire = () => {
     if (phaseRef.current !== "racing" || finishedRef.current) return;
-    const builtNow = builtRef.current;
-    if (!builtNow) return;
-    const elapsed = performance.now() - raceStartedAt.current;
-    const orderCars = [...cars.current].sort((a, b) => b.raceDist - a.raceDist);
-    orderCars.forEach((c, idx) => {
-      c.place = idx + 1;
-    });
+    if (!builtRef.current) return;
     onStatus?.("Retired — DNF.");
-    // Inline finish without waiting for classification delay helpers from effect
-    finishedRef.current = true;
-    stopEngine();
-    stopMusic();
-    phaseRef.current = "classification";
-    setClassification(
-      orderCars.map((c) => ({
-        place: c.place,
-        team: c.team,
-        timeMs: c.finished ? c.finishMs : Math.floor(elapsed),
-        you: !c.ai,
-        dnf: !c.ai,
-      })),
-    );
-    window.setTimeout(() => {
-      onFinish({
-        raceMs: Math.max(MIN_RACE_MS, Math.min(MAX_RACE_MS, Math.floor(elapsed))),
-        place: cars.current.length,
-        lap: Math.min(LAPS, Math.floor(Math.max(0, cars.current[0]?.raceDist ?? 0)) + 1),
-        offTrackMs: Math.floor(offTrackMs.current),
-        reactionMs: reactionMsRef.current,
-        jumped: jumpedRef.current,
-        dnf: true,
-      });
-    }, 700);
+    const elapsed = performance.now() - raceStartedAt.current;
+    requestFinishRef.current(elapsed, true);
   };
 
   return (

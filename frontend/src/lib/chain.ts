@@ -100,6 +100,7 @@ const ERRORS: Record<number, string> = {
   10: "Too fast — wait for the ledger clock to catch your race time.",
   11: "Admin only.",
   12: "Bad fee / pool amount.",
+  13: "Place must be between 1 and 10.",
 };
 
 function textOf(err: unknown): string {
@@ -250,7 +251,13 @@ export async function waitForRaceClock(startedTs: number, raceMs: number, onTick
   }
 }
 
-export async function submitRaceOnChain(who: string, reactionMs: number, raceMs: number, startedTs?: number) {
+export async function submitRaceOnChain(
+  who: string,
+  reactionMs: number,
+  raceMs: number,
+  place: number,
+  startedTs?: number,
+) {
   if (startedTs && startedTs > 0) {
     phase("Syncing with ledger clock…");
     await waitForRaceClock(startedTs, raceMs, (left) => {
@@ -259,7 +266,12 @@ export async function submitRaceOnChain(who: string, reactionMs: number, raceMs:
   }
   const r = await send(
     "submit_race",
-    [addr(who), nativeToScVal(reactionMs, { type: "u32" }), nativeToScVal(raceMs, { type: "u32" })],
+    [
+      addr(who),
+      nativeToScVal(reactionMs, { type: "u32" }),
+      nativeToScVal(raceMs, { type: "u32" }),
+      nativeToScVal(place, { type: "u32" }),
+    ],
     who,
   );
   return { hash: r.hash, result: mapResult(r.value as Record<string, unknown>) };

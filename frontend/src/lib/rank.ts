@@ -37,6 +37,9 @@ export type GridCar = {
   place: number;
   points: number;
   isPlayer: boolean;
+  /** Sim team id when tower comes from live classification. */
+  team?: number;
+  dnf?: boolean;
 };
 
 export function buildGrid(
@@ -69,7 +72,7 @@ export function buildGrid(
   return cars.sort((a, b) => a.place - b.place || a.index - b.index);
 }
 
-/** Race-time tower after the pixel drive (mirrors on-chain rank_race). */
+/** Legacy seed-ranked tower (kept for reaction demos). Prefer sim field for race results. */
 export function buildRaceGrid(
   seed: bigint | number,
   playerReactionMs: number,
@@ -101,4 +104,27 @@ export function buildRaceGrid(
     };
   });
   return cars.sort((a, b) => a.place - b.place || a.index - b.index);
+}
+
+/** Live-sim classification → tower rows (matches submitted place). */
+export function towerFromSimField(
+  field: { place: number; team: number; timeMs: number; you: boolean; dnf?: boolean; projected?: boolean }[],
+  playerReactionMs: number,
+  jumped: boolean,
+): GridCar[] {
+  return field.map((r, index) => ({
+    index: r.you ? 0 : index + 1,
+    reactionMs: r.you ? (jumped ? 0 : playerReactionMs) : 0,
+    raceMs: r.dnf
+      ? 0
+      : r.you && jumped
+        ? Math.min(MAX_RACE_MS, r.timeMs + JUMP_RACE_PENALTY_MS)
+        : r.timeMs,
+    jumped: !!r.you && jumped && !r.dnf,
+    place: r.place,
+    points: r.dnf ? 0 : POINTS[r.place - 1] ?? 0,
+    isPlayer: !!r.you,
+    team: r.team,
+    dnf: !!r.dnf,
+  }));
 }
