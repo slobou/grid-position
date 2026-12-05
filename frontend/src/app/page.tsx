@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
-import LightsRace, { type LightsPhase } from "../components/LightsRace";
 import { RaceDrive, type RaceFinish } from "../components/RaceDrive";
 import {
   abandonRaceOnChain,
@@ -23,20 +22,12 @@ import {
 } from "../lib/chain";
 import { buildRaceGrid } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
+import { TRACKS, trackById } from "../lib/tracks";
 import { connectWallet, disconnectWallet } from "../lib/wallet";
 import { pixelCarDataUrl } from "../lib/pixelCars";
-import {
-  isMuted,
-  loadMutePreference,
-  playJump,
-  playLaunch,
-  playLightOn,
-  playLightsOut,
-  setMuted,
-  unlockAudio,
-} from "../lib/sound";
+import { isMuted, loadMutePreference, setMuted, unlockAudio } from "../lib/sound";
 
-type Mode = "lobby" | "lights" | "racing" | "results";
+type Mode = "lobby" | "racing" | "results";
 
 type LocalBest = { bestMs: number; bestPlace: number; bestRaceMs: number; races: number; points: number };
 
@@ -105,6 +96,7 @@ export default function Home() {
   const [address, setAddress] = useState<string | null>(null);
   const [practice, setPractice] = useState(false);
   const [teamId, setTeamId] = useState(0);
+  const [trackId, setTrackId] = useState(0);
   const [mode, setMode] = useState<Mode>("lobby");
   const [seed, setSeed] = useState<bigint>(BigInt(0));
   const [busy, setBusy] = useState(false);
@@ -114,62 +106,41 @@ export default function Home() {
   const [wins, setWins] = useState(0);
   const [activeOnChain, setActiveOnChain] = useState(false);
   const [muted, setMutedUi] = useState(true);
-  const [localBest, setLocalBest] = useState<LocalBest>({
-    bestMs: 9999,
-    bestPlace: 99,
-    bestRaceMs: 999999,
-    races: 0,
-    points: 0,
-  });
+  const [localBest, setLocalBest] = useState<LocalBest>(loadLocalBest);
   const [board, setBoard] = useState<LeaderboardEntry[]>([]);
   const [startsBoard, setStartsBoard] = useState<StartEntry[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);
-
-  const [litCount, setLitCount] = useState(0);
-  const [lightsOut, setLightsOut] = useState(false);
-  const [reactionMs, setReactionMs] = useState<number | null>(null);
-  const [jumped, setJumped] = useState(false);
-  const [raceMs, setRaceMs] = useState<number | null>(null);
-  const [raceProgress, setRaceProgress] = useState(0);
-  const [flash, setFlash] = useState(0);
   const [result, setResult] = useState<RaceResult | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [submitHash, setSubmitHash] = useState<string | null>(null);
-
-  const lightsOutAt = useRef<number | null>(null);
-  const [clockStart, setClockStart] = useState<number | null>(null);
-  const launched = useRef(false);
-  const timers = useRef<number[]>([]);
-  const prevLit = useRef(0);
+  const [jumped, setJumped] = useState(false);
+  const [reactionMs, setReactionMs] = useState<number | null>(null);
+  const [raceMs, setRaceMs] = useState<number | null>(null);
 
   const refreshBoard = useCallback(async () => {
     setBoardLoading(true);
     try {
-      const [races, starts] = await Promise.all([readLeaderboard(), readStartsLeaderboard()]);
+      const [races, starts] = await Promise.all([
+        readLeaderboard(trackId),
+        readStartsLeaderboard(trackId),
+      ]);
       setBoard(races);
       setStartsBoard(starts);
     } finally {
       setBoardLoading(false);
     }
-  }, []);
+  }, [trackId]);
 
   useEffect(() => {
     listenPhase(setStatus);
     setMutedUi(loadMutePreference());
     setLocalBest(loadLocalBest());
-    void refreshBoard();
     return () => listenPhase(null);
-  }, [refreshBoard]);
+  }, []);
 
   useEffect(() => {
-    if (litCount > prevLit.current) playLightOn();
-    prevLit.current = litCount;
-  }, [litCount]);
-
-  const clearTimers = () => {
-    timers.current.forEach((t) => window.clearTimeout(t));
-    timers.current = [];
-  };
+    void refreshBoard();
+  }, [refreshBoard]);
 
   const refreshSeason = useCallback(async (who: string) => {
     const [s, g] = await Promise.all([readSeason(who), readGlobalWins(who)]);
@@ -218,73 +189,32 @@ export default function Home() {
     setActiveOnChain(false);
   };
 
-  const startLightsSequence = useCallback(() => {
-    clearTimers();
-    launched.current = false;
-    lightsOutAt.current = null;
-    setClockStart(null);
-    prevLit.current = 0;
-    setLitCount(0);
-    setLightsOut(false);
-    setReactionMs(null);
-    setJumped(false);
-    setRaceMs(null);
-    setRaceProgress(0);
-    setFlash(0);
-    setResult(null);
-    setSubmitHash(null);
-    setMode("lights");
-
-    let delay = 700;
-    for (let i = 1; i <= 5; i++) {
-      const t = window.setTimeout(() => setLitCount(i), delay);
-      timers.current.push(t);
-      delay += 700;
-    }
-    const hold = 400 + Math.floor(Math.random() * 1600);
-    const out = window.setTimeout(() => {
-      setLightsOut(true);
-      setLitCount(0);
-      const t0 = performance.now();
-      lightsOutAt.current = t0;
-      setClockStart(t0);
-      playLightsOut();
-      setFlash(1);
-      const fade = window.setInterval(() => {
-        setFlash((f) => {
-          const n = f - 0.08;
-          if (n <= 0) {
-            window.clearInterval(fade);
-            return 0;
-          }
-          return n;
-        });
-      }, 30);
-      timers.current.push(fade as unknown as number);
-    }, delay + hold);
-    timers.current.push(out);
-  }, []);
-
   const beginRace = async (asPractice: boolean) => {
     setError("");
     setBusy(true);
+    setResult(null);
+    setSubmitHash(null);
+    setReactionMs(null);
+    setRaceMs(null);
+    setJumped(false);
     try {
       await unlockAudio();
       if (asPractice || !address) {
         setPractice(true);
         setSeed(BigInt(Math.floor(Math.random() * 1e15)) ^ BigInt(Date.now()));
         setTxHash(null);
-        setStatus("Practice race armed.");
-        startLightsSequence();
+        setStatus("Practice — grid on circuit.");
+        setMode("racing");
         return;
       }
-      const { hash, race } = await startRaceOnChain(address, teamId);
+      const { hash, race } = await startRaceOnChain(address, teamId, trackId);
       setSeed(BigInt(race.seed));
+      setTrackId(race.track ?? trackId);
       setTxHash(hash);
       setActiveOnChain(true);
       setPractice(false);
-      setStatus("Race started on-chain.");
-      startLightsSequence();
+      setStatus("Race started — lights on the grid.");
+      setMode("racing");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Start failed.");
     } finally {
@@ -303,9 +233,10 @@ export default function Home() {
         throw new Error("No active race to resume.");
       }
       setTeamId(race.team);
+      setTrackId(race.track ?? 0);
       setSeed(BigInt(race.seed));
       setPractice(false);
-      startLightsSequence();
+      setMode("racing");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Resume failed.");
     } finally {
@@ -321,7 +252,6 @@ export default function Home() {
       await abandonRaceOnChain(address);
       setActiveOnChain(false);
       setMode("lobby");
-      clearTimers();
       setStatus("Race abandoned.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Abandon failed.");
@@ -330,32 +260,13 @@ export default function Home() {
     }
   };
 
-  const recordLocal = (
-    place: number,
-    ms: number,
-    raceTime: number,
-    points: number,
-    wasJump: boolean,
-  ) => {
-    setLocalBest((prev) => {
-      const next: LocalBest = {
-        races: prev.races + 1,
-        points: prev.points + points,
-        bestPlace: Math.min(prev.bestPlace, place),
-        bestMs: wasJump ? prev.bestMs : Math.min(prev.bestMs, ms || 9999),
-        bestRaceMs: wasJump ? prev.bestRaceMs : Math.min(prev.bestRaceMs, raceTime || 999999),
-      };
-      saveLocalBest(next);
-      return next;
-    });
-  };
-
   const completeDrive = useCallback(
     async (finish: RaceFinish) => {
-      const wasJump = jumped;
-      const react = wasJump ? 0 : (reactionMs ?? 0);
+      const wasJump = finish.jumped;
+      const react = finish.reactionMs;
+      setJumped(wasJump);
+      setReactionMs(react);
       setRaceMs(finish.raceMs);
-      setRaceProgress(1);
       setBusy(true);
       let final: RaceResult = {
         place: finish.place,
@@ -368,12 +279,7 @@ export default function Home() {
       const grid = buildRaceGrid(seed, react, finish.raceMs, wasJump);
       const me = grid.find((c) => c.isPlayer);
       if (me) {
-        final = {
-          ...final,
-          place: me.place,
-          points: me.points,
-          race_ms: me.raceMs,
-        };
+        final = { ...final, place: me.place, points: me.points, race_ms: me.raceMs };
       }
       if (!practice && address) {
         try {
@@ -387,7 +293,17 @@ export default function Home() {
           setError(e instanceof Error ? e.message : "Submit failed.");
         }
       }
-      recordLocal(final.place, final.reaction_ms, final.race_ms, final.points, wasJump);
+      setLocalBest((prev) => {
+        const next: LocalBest = {
+          races: prev.races + 1,
+          points: prev.points + final.points,
+          bestPlace: Math.min(prev.bestPlace, final.place),
+          bestMs: wasJump ? prev.bestMs : Math.min(prev.bestMs, final.reaction_ms || 9999),
+          bestRaceMs: wasJump ? prev.bestRaceMs : Math.min(prev.bestRaceMs, final.race_ms || 999999),
+        };
+        saveLocalBest(next);
+        return next;
+      });
       setResult(final);
       setMode("results");
       setStatus(
@@ -398,58 +314,13 @@ export default function Home() {
       if (!wasJump) void refreshBoard();
       setBusy(false);
     },
-    [address, jumped, practice, reactionMs, refreshBoard, refreshSeason, seed],
+    [address, practice, refreshBoard, refreshSeason, seed],
   );
 
-  const onLaunch = useCallback(() => {
-    if (mode !== "lights" || launched.current) return;
-    if (!lightsOut) {
-      launched.current = true;
-      clearTimers();
-      setJumped(true);
-      setReactionMs(0);
-      setLightsOut(true);
-      setLitCount(0);
-      playJump();
-      setMode("racing");
-      setStatus("Jump start — drive with a lock penalty.");
-      return;
-    }
-    const t0 = lightsOutAt.current ?? performance.now();
-    const ms = Math.max(0, Math.round(performance.now() - t0));
-    if (ms > 0 && ms < 100) {
-      setError("Impossible reaction (<100 ms) — try again.");
-      return;
-    }
-    launched.current = true;
-    setReactionMs(ms);
-    setJumped(false);
-    playLaunch();
-    setMode("racing");
-    setStatus(`Lights out · ${ms} ms — drive 3 laps.`);
-  }, [lightsOut, mode]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.code === "Space" || e.key === " ") {
-        e.preventDefault();
-        onLaunch();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onLaunch]);
-
-  useEffect(() => () => clearTimers(), []);
-
-  const lightsPhase: LightsPhase =
-    mode === "lights" ? "lights" : mode === "racing" ? "racing" : mode === "results" ? "done" : "armed";
-
   const tower = useMemo(() => {
-    if (raceMs === null && mode !== "results") return [];
-    if (reactionMs === null && !jumped) return [];
-    return buildRaceGrid(seed, reactionMs ?? 0, raceMs ?? result?.race_ms ?? 0, jumped);
-  }, [seed, reactionMs, raceMs, jumped, mode, result]);
+    if (raceMs === null || mode !== "results") return [];
+    return buildRaceGrid(seed, reactionMs ?? 0, raceMs, jumped);
+  }, [seed, reactionMs, raceMs, jumped, mode]);
 
   const leaderMs = useMemo(() => {
     if (!tower.length) return 0;
@@ -457,6 +328,7 @@ export default function Home() {
   }, [tower]);
 
   const team = teamById(teamId);
+  const track = trackById(trackId);
 
   return (
     <main className="app">
@@ -464,7 +336,10 @@ export default function Home() {
         <div className="brand">
           <span className="brand-kicker">Pura Vida Arcade · Stellar Testnet</span>
           <h1>F1 Lights Out</h1>
-          <p>Pick your team, nail the lights-out launch, then race three laps on a top-down pixel circuit — reaction boosts the getaway; jumps cost you.</p>
+          <p>
+            Pick team and circuit, line up on the grid, nail lights-out, then race three laps —
+            reaction boosts the getaway; jumps cost you.
+          </p>
         </div>
         <div className="wallet-row">
           <button
@@ -519,6 +394,30 @@ export default function Home() {
                 </button>
               ))}
             </div>
+
+            <h2 className="section-title" style={{ marginTop: 22 }}>
+              Select circuit
+            </h2>
+            <div className="team-grid" role="listbox" aria-label="Circuits">
+              {TRACKS.map((tr, i) => (
+                <button
+                  key={tr.id}
+                  type="button"
+                  role="option"
+                  aria-selected={trackId === tr.id}
+                  className={`team-card${trackId === tr.id ? " selected" : ""}`}
+                  style={{ ["--team" as string]: "#e10600", ["--i" as string]: i }}
+                  onClick={() => setTrackId(tr.id)}
+                >
+                  <div className="name">{tr.name}</div>
+                  <div className="code">{tr.short}</div>
+                  <div className="team-name" style={{ marginTop: 8, fontSize: 12, color: "var(--muted)" }}>
+                    {tr.blurb}
+                  </div>
+                </button>
+              ))}
+            </div>
+
             <div className="actions">
               <button
                 className="btn"
@@ -543,7 +442,9 @@ export default function Home() {
               )}
             </div>
             <p className={`status-line${error ? " error" : ""}`} role="status">
-              {error || status || `Selected ${team.name}.${address ? "" : " Start race runs Practice without a wallet."}`}
+              {error ||
+                status ||
+                `Selected ${team.name} · ${track.name}.${address ? "" : " Start runs Practice without a wallet."}`}
             </p>
             <div className="meta-grid">
               <div className="stat">
@@ -589,9 +490,9 @@ export default function Home() {
             </div>
 
             <h2 className="section-title" style={{ marginTop: 22 }}>
-              Fastest Starts
+              Fastest Starts · {track.short}
             </h2>
-            <div className="tower board-tower" role="table" aria-label="Global fastest starts leaderboard">
+            <div className="tower board-tower" role="table" aria-label="Fastest starts for selected track">
               <div className="tower-head board-head" role="row">
                 <span>Pos</span>
                 <span>Driver</span>
@@ -608,7 +509,7 @@ export default function Home() {
               {!boardLoading && startsBoard.length === 0 && (
                 <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
                   <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
-                    No valid starts on-chain yet — be the first lights-out hero.
+                    No valid starts on {track.name} yet.
                   </span>
                 </div>
               )}
@@ -641,9 +542,9 @@ export default function Home() {
             </div>
 
             <h2 className="section-title" style={{ marginTop: 22 }}>
-              Fastest Races
+              Fastest Races · {track.short}
             </h2>
-            <div className="tower board-tower" role="table" aria-label="Global fastest races leaderboard">
+            <div className="tower board-tower" role="table" aria-label="Fastest races for selected track">
               <div className="tower-head board-head" role="row">
                 <span>Pos</span>
                 <span>Driver</span>
@@ -660,7 +561,7 @@ export default function Home() {
               {!boardLoading && board.length === 0 && (
                 <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
                   <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
-                    No valid races on-chain yet — lights out, then drive.
+                    No valid races on {track.name} yet.
                   </span>
                 </div>
               )}
@@ -695,35 +596,14 @@ export default function Home() {
         )}
       </AnimatePresence>
 
-      {mode === "lights" && (
-        <section className="stage">
-          <LightsRace
-            seed={seed}
-            teamId={teamId}
-            phase={lightsPhase}
-            litCount={litCount}
-            lightsOut={lightsOut}
-            reactionMs={reactionMs}
-            jumped={jumped}
-            raceProgress={0}
-            flash={flash}
-            clockStart={clockStart}
-            onLaunch={onLaunch}
-          />
-          <p className={`status-line${error ? " error" : ""}`} role="status">
-            {error || status || "Space / tap after lights out — then drive."}
-          </p>
-        </section>
-      )}
-
       {mode === "racing" && (
         <section className="stage panel" style={{ marginTop: 8 }}>
           <RaceDrive
             teamId={teamId}
+            trackId={trackId}
             seed={String(seed)}
-            reactionMs={reactionMs ?? 0}
-            jumped={jumped}
             onFinish={(f) => void completeDrive(f)}
+            onStatus={setStatus}
           />
           <p className={`status-line${error ? " error" : ""}`} role="status">
             {error || status}
@@ -740,14 +620,14 @@ export default function Home() {
           transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className="banner">
-            {result.jumped
-              ? "Jump start — penalty applied"
-              : (
-                <>
-                  P{result.place} · {result.reaction_ms} ms · {(result.race_ms / 1000).toFixed(2)}s · +
-                  <CountUp value={result.points} /> pts
-                </>
-              )}
+            {result.jumped ? (
+              "Jump start — penalty applied"
+            ) : (
+              <>
+                P{result.place} · {result.reaction_ms} ms · {(result.race_ms / 1000).toFixed(2)}s · +
+                <CountUp value={result.points} /> pts · {track.short}
+              </>
+            )}
           </div>
           <h2 className="section-title" style={{ marginTop: 16 }}>
             Timing tower
@@ -795,7 +675,6 @@ export default function Home() {
               className="btn"
               type="button"
               onClick={() => {
-                clearTimers();
                 setMode("lobby");
                 setStatus("");
                 setError("");
@@ -816,7 +695,6 @@ export default function Home() {
         <span>
           Contract <a href={contractUrl}>{contractUrl.split("/").pop()}</a> · Oppia Pura Vida Arcade
         </span>
-        <span className="sr-only">Use Space or tap the track to launch after lights out.</span>
       </footer>
     </main>
   );

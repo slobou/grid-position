@@ -8,6 +8,7 @@
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
 pub const TEAM_COUNT: u32 = 10;
+pub const TRACK_COUNT: u32 = 5;
 pub const GRID_SIZE: u32 = 10;
 pub const MIN_REACTION_MS: u32 = 100;
 pub const MAX_REACTION_MS: u32 = 8_000;
@@ -43,6 +44,7 @@ pub struct Race {
     pub player: Address,
     pub seed: u64,
     pub team: u32,
+    pub track: u32,
     pub status: RaceStatus,
     pub started_ledger: u32,
 }
@@ -77,6 +79,7 @@ pub struct LeaderboardEntry {
     pub reaction_ms: u32,
     pub race_ms: u32,
     pub team: u32,
+    pub track: u32,
     pub place: u32,
     pub points: u32,
     pub ledger: u32,
@@ -89,6 +92,7 @@ pub struct StartEntry {
     pub player: Address,
     pub reaction_ms: u32,
     pub team: u32,
+    pub track: u32,
     pub ledger: u32,
 }
 
@@ -98,8 +102,8 @@ pub enum DataKey {
     Race(Address),
     Season(Address),
     GlobalWins,
-    Leaderboard,
-    StartsBoard,
+    Leaderboard(u32),
+    StartsBoard(u32),
 }
 
 #[contracterror]
@@ -113,6 +117,7 @@ pub enum Error {
     BadTeam = 5,
     ImpossibleReaction = 6,
     BadRaceTime = 7,
+    BadTrack = 8,
 }
 
 #[contract]
@@ -122,10 +127,13 @@ pub struct GridPosition;
 impl GridPosition {
     pub fn __constructor(_env: Env) {}
 
-    pub fn start_race(env: Env, player: Address, team: u32) -> Result<Race, Error> {
+    pub fn start_race(env: Env, player: Address, team: u32, track: u32) -> Result<Race, Error> {
         player.require_auth();
         if team >= TEAM_COUNT {
             return Err(Error::BadTeam);
+        }
+        if track >= TRACK_COUNT {
+            return Err(Error::BadTrack);
         }
         let key = DataKey::Race(player.clone());
         let temp = env.storage().temporary();
@@ -139,6 +147,7 @@ impl GridPosition {
             player: player.clone(),
             seed: make_seed(&env),
             team,
+            track,
             status: RaceStatus::Active,
             started_ledger: env.ledger().sequence(),
         };
@@ -212,10 +221,11 @@ impl GridPosition {
                 reaction_ms,
                 effective_race,
                 race.team,
+                race.track,
                 place,
                 points,
             );
-            touch_starts_board(&env, &player, reaction_ms, race.team);
+            touch_starts_board(&env, &player, reaction_ms, race.team, race.track);
         }
 
         Ok(RaceResult {
@@ -253,24 +263,37 @@ impl GridPosition {
         GRID_SIZE
     }
 
-    /// Global fastest valid races (ascending race_ms). Extends board TTL.
-    pub fn leaderboard(env: Env) -> Vec<LeaderboardEntry> {
-        let board = load_board(&env);
-        bump_board(&env);
+    /// Fastest races for a track (ascending race_ms). Extends board TTL.
+    pub fn leaderboard(env: Env, track: u32) -> Vec<LeaderboardEntry> {
+        if track >= TRACK_COUNT {
+            return Vec::new(&env);
+        }
+        let board = load_board(&env, track);
+        bump_board(&env, track);
         board
     }
 
-    /// Global fastest valid starts (ascending reaction_ms). Extends starts TTL.
-    pub fn starts_leaderboard(env: Env) -> Vec<StartEntry> {
-        let board = load_starts(&env);
-        bump_starts(&env);
+    /// Fastest starts for a track (ascending reaction_ms).
+    pub fn starts_leaderboard(env: Env, track: u32) -> Vec<StartEntry> {
+        if track >= TRACK_COUNT {
+            return Vec::new(&env);
+        }
+        let board = load_starts(&env, track);
+        bump_starts(&env, track);
         board
     }
 
-    /// Cheap TTL bump for both shared boards without changing entries.
-    pub fn bump_leaderboard(env: Env) {
-        bump_board(&env);
-        bump_starts(&env);
+    /// Cheap TTL bump for both boards on a track.
+    pub fn bump_leaderboard(env: Env, track: u32) {
+        if track >= TRACK_COUNT {
+            return;
+        }
+        bump_board(&env, track);
+        bump_starts(&env, track);
+    }
+
+    pub fn track_count(_env: Env) -> u32 {
+        TRACK_COUNT
     }
 }
 
@@ -381,40 +404,40 @@ fn touch_season(
     persist.extend_ttl(&key, SCORE_TTL_THRESHOLD, SCORE_TTL_EXTEND_TO);
 }
 
-fn load_board(env: &Env) -> Vec<LeaderboardEntry> {
+fn load_board(env: &Env, track: u32) -> Vec<LeaderboardEntry> {
     env.storage()
         .persistent()
-        .get(&DataKey::Leaderboard)
+        .get(&DataKey::Leaderboard(track))
         .unwrap_or_else(|| Vec::new(env))
 }
 
-fn bump_board(env: &Env) {
+fn bump_board(env: &Env, track: u32) {
     let persist = env.storage().persistent();
-    let key = DataKey::Leaderboard;
+    let key = DataKey::Leaderboard(track);
     if persist.has(&key) {
         persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
     }
 }
 
-fn load_starts(env: &Env) -> Vec<StartEntry> {
+fn load_starts(env: &Env, track: u32) -> Vec<StartEntry> {
     env.storage()
         .persistent()
-        .get(&DataKey::StartsBoard)
+        .get(&DataKey::StartsBoard(track))
         .unwrap_or_else(|| Vec::new(env))
 }
 
-fn bump_starts(env: &Env) {
+fn bump_starts(env: &Env, track: u32) {
     let persist = env.storage().persistent();
-    let key = DataKey::StartsBoard;
+    let key = DataKey::StartsBoard(track);
     if persist.has(&key) {
         persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
     }
 }
 
-fn touch_starts_board(env: &Env, player: &Address, reaction_ms: u32, team: u32) {
+fn touch_starts_board(env: &Env, player: &Address, reaction_ms: u32, team: u32, track: u32) {
     let persist = env.storage().persistent();
-    let key = DataKey::StartsBoard;
-    let old = load_starts(env);
+    let key = DataKey::StartsBoard(track);
+    let old = load_starts(env, track);
 
     let mut filtered: Vec<StartEntry> = Vec::new(env);
     let mut had_better = false;
@@ -439,6 +462,7 @@ fn touch_starts_board(env: &Env, player: &Address, reaction_ms: u32, team: u32) 
         player: player.clone(),
         reaction_ms,
         team,
+        track,
         ledger: env.ledger().sequence(),
     };
 
@@ -472,12 +496,13 @@ fn touch_leaderboard(
     reaction_ms: u32,
     race_ms: u32,
     team: u32,
+    track: u32,
     place: u32,
     points: u32,
 ) {
     let persist = env.storage().persistent();
-    let key = DataKey::Leaderboard;
-    let old = load_board(env);
+    let key = DataKey::Leaderboard(track);
+    let old = load_board(env, track);
 
     // Keep one entry per player — only upgrade if this race is strictly faster.
     let mut filtered: Vec<LeaderboardEntry> = Vec::new(env);
@@ -504,6 +529,7 @@ fn touch_leaderboard(
         reaction_ms,
         race_ms,
         team,
+        track,
         place,
         points,
         ledger: env.ledger().sequence(),

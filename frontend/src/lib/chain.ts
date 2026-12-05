@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 /** Race + dual boards (starts + races). Hardcoded so stale Vercel NEXT_PUBLIC_* cannot pin an old ID. */
-export const CONTRACT_ID = "CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7";
+export const CONTRACT_ID = "CC7E2YFVDNK6J2RHXOGGA2Q5MEDZRAKPZB6UCT2QRG55HUXR5OON7OJX";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -24,6 +24,7 @@ export type Race = {
   player: string;
   seed: string;
   team: number;
+  track: number;
   status: RaceStatus;
   started_ledger: number;
 };
@@ -52,6 +53,7 @@ export type LeaderboardEntry = {
   reaction_ms: number;
   race_ms: number;
   team: number;
+  track: number;
   place: number;
   points: number;
   ledger: number;
@@ -61,6 +63,7 @@ export type StartEntry = {
   player: string;
   reaction_ms: number;
   team: number;
+  track: number;
   ledger: number;
 };
 
@@ -81,6 +84,7 @@ const ERRORS: Record<number, string> = {
   5: "Unknown team.",
   6: "Impossible reaction time (under 0.100 s).",
   7: "Race time out of bounds (12s–240s).",
+  8: "Unknown track.",
 };
 
 function textOf(err: unknown): string {
@@ -126,6 +130,7 @@ function mapRace(raw: Record<string, unknown>): Race {
     player: String(raw.player),
     seed: String(raw.seed),
     team: Number(raw.team),
+    track: Number(raw.track ?? 0),
     status: statusOf(raw.status),
     started_ledger: Number(raw.started_ledger),
   };
@@ -185,8 +190,12 @@ async function send(method: string, args: xdr.ScVal[], who: string) {
   }
 }
 
-export async function startRaceOnChain(who: string, team: number) {
-  const r = await send("start_race", [addr(who), nativeToScVal(team, { type: "u32" })], who);
+export async function startRaceOnChain(who: string, team: number, track: number) {
+  const r = await send(
+    "start_race",
+    [addr(who), nativeToScVal(team, { type: "u32" }), nativeToScVal(track, { type: "u32" })],
+    who,
+  );
   return { hash: r.hash, race: mapRace(r.value as Record<string, unknown>) };
 }
 
@@ -246,9 +255,12 @@ export async function readGlobalWins(who: string): Promise<number> {
 }
 
 /** No wallet needed — simulate against any funded-looking source (contract id works for sim). */
-export async function readLeaderboard(source = CONTRACT_ID): Promise<LeaderboardEntry[]> {
+export async function readLeaderboard(track = 0, source = CONTRACT_ID): Promise<LeaderboardEntry[]> {
   try {
-    const raw = (await simulate(contract().call("leaderboard"), source)) as unknown[];
+    const raw = (await simulate(
+      contract().call("leaderboard", nativeToScVal(track, { type: "u32" })),
+      source,
+    )) as unknown[];
     if (!Array.isArray(raw)) return [];
     return raw.map((row) => {
       const r = row as Record<string, unknown>;
@@ -257,6 +269,7 @@ export async function readLeaderboard(source = CONTRACT_ID): Promise<Leaderboard
         reaction_ms: Number(r.reaction_ms ?? 0),
         race_ms: Number(r.race_ms ?? 0),
         team: Number(r.team ?? 0),
+        track: Number(r.track ?? track),
         place: Number(r.place ?? 0),
         points: Number(r.points ?? 0),
         ledger: Number(r.ledger ?? 0),
@@ -267,9 +280,12 @@ export async function readLeaderboard(source = CONTRACT_ID): Promise<Leaderboard
   }
 }
 
-export async function readStartsLeaderboard(source = CONTRACT_ID): Promise<StartEntry[]> {
+export async function readStartsLeaderboard(track = 0, source = CONTRACT_ID): Promise<StartEntry[]> {
   try {
-    const raw = (await simulate(contract().call("starts_leaderboard"), source)) as unknown[];
+    const raw = (await simulate(
+      contract().call("starts_leaderboard", nativeToScVal(track, { type: "u32" })),
+      source,
+    )) as unknown[];
     if (!Array.isArray(raw)) return [];
     return raw.map((row) => {
       const r = row as Record<string, unknown>;
@@ -277,6 +293,7 @@ export async function readStartsLeaderboard(source = CONTRACT_ID): Promise<Start
         player: String(r.player ?? ""),
         reaction_ms: Number(r.reaction_ms ?? 0),
         team: Number(r.team ?? 0),
+        track: Number(r.track ?? track),
         ledger: Number(r.ledger ?? 0),
       };
     });

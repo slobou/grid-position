@@ -3,7 +3,7 @@
 **Live:** https://grid-position-six.vercel.app  
 **Repo:** https://github.com/slobou/grid-position  
 
-Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then drive three laps on a top-down pixel circuit (follow-cam + minimap). Reaction time boosts your launch; race time ranks you against a seeded grid and fills the on-chain board.
+Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then race on-grid lights-out on a chosen circuit (Monza/Silverstone/Interlagos/Monaco/Suzuka homage) with follow-cam + minimap. Reaction time boosts your launch; race time ranks you against a seeded grid and fills the on-chain board.
 
 ## How to play
 
@@ -38,8 +38,8 @@ The leaderboard gets the **longest** TTL because it is shared, long-lived state 
 
 ## Contract (Testnet)
 
-- **ID:** `CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7`
-- Explorer: https://stellar.expert/explorer/testnet/contract/CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7
+- **ID:** `CC7E2YFVDNK6J2RHXOGGA2Q5MEDZRAKPZB6UCT2QRG55HUXR5OON7OJX`
+- Explorer: https://stellar.expert/explorer/testnet/contract/CC7E2YFVDNK6J2RHXOGGA2Q5MEDZRAKPZB6UCT2QRG55HUXR5OON7OJX
 - Methods: `start_race`, `abandon_race`, `submit_race`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `starts_leaderboard`, `bump_leaderboard`
 
 `submit_race(reaction_ms, race_ms)` ranks by race time, awards F1 points, writes season stats, updates **Fastest Races**, and updates **Fastest Starts** (best reaction + team). Jump starts are excluded from both boards.
@@ -50,4 +50,4 @@ The leaderboard gets the **longest** TTL because it is shared, long-lived state 
 cargo test
 ```
 
-Covers ranking by race time, jump penalty, impossible reaction, bad race bounds, abandon, season TTL, race + starts boards, one entry per player, jump exclusion, and board cap (20 tests).
+Covers ranking by race time, jump penalty, impossible reaction, bad race bounds, abandon, season TTL, race + starts boards, one entry per player, jump exclusion, and board cap (21 tests).
