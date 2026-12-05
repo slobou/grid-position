@@ -35,6 +35,7 @@ import {
   playLightOn,
   playLightsOut,
   playRivalPass,
+  playRivalWhoosh,
   startEngine,
   startMusic,
   stopEngine,
@@ -321,6 +322,8 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
     let curbCool = 0;
     let hitCool = 0;
     let passCool = 0;
+    let whooshCool = 0;
+    const whooshCarCool: number[] = [];
 
     const beginRacing = () => {
       phaseRef.current = "racing";
@@ -437,6 +440,7 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
       curbCool = Math.max(0, curbCool - dt);
       hitCool = Math.max(0, hitCool - dt);
       passCool = Math.max(0, passCool - dt);
+      whooshCool = Math.max(0, whooshCool - dt);
 
       if (phase === "racing") {
         const elapsed = now - raceStartedAt.current;
@@ -644,7 +648,26 @@ export function RaceDrive({ teamId, trackId, seed, onFinish, onStatus }: Props) 
         }
         lastPlayerPlace = player.place;
 
-        updateEngine(player.speed, keys.current.up, MAX_SPEED);
+        // Pass-by whoosh when a rival closes fast at short range, panned to its side
+        const hx = Math.cos(player.angle);
+        const hy = Math.sin(player.angle);
+        for (let i = 1; i < list.length; i++) {
+          const r = list[i]!;
+          whooshCarCool[i] = Math.max(0, (whooshCarCool[i] ?? 0) - dt);
+          if (r.finished || player.finished || whooshCool > 0 || whooshCarCool[i]! > 0) continue;
+          const dx = r.x - player.x;
+          const dy = r.y - player.y;
+          const d = Math.hypot(dx, dy);
+          if (d > CAR_DRAW_W * 1.6) continue;
+          const closing = Math.abs(r.speed - player.speed);
+          if (closing < 25) continue;
+          const side = (hx * dy - hy * dx) / Math.max(1, d);
+          playRivalWhoosh(Math.min(1, closing / 120) * (1 - d / (CAR_DRAW_W * 2)), side * 0.8);
+          whooshCarCool[i] = 1.5;
+          whooshCool = 0.25;
+        }
+
+        updateEngine(player.speed, keys.current.up, MAX_SPEED, keys.current.down && player.speed > 12);
 
         cam.current.x += (player.x - cam.current.x) * CAM_LERP;
         cam.current.y += (player.y - cam.current.y) * CAM_LERP;
