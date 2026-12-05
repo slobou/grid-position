@@ -36,7 +36,17 @@ type Mode = "lobby" | "racing" | "results";
 
 type LocalBest = { bestMs: number; bestPlace: number; bestRaceMs: number; races: number; points: number };
 
+/** SSR-safe empty board — never read localStorage during the initial render. */
+const EMPTY_LOCAL_BEST: LocalBest = {
+  bestMs: 9999,
+  bestPlace: 99,
+  bestRaceMs: 999999,
+  races: 0,
+  points: 0,
+};
+
 function loadLocalBest(): LocalBest {
+  if (typeof window === "undefined") return EMPTY_LOCAL_BEST;
   try {
     const raw = localStorage.getItem("f1-local-best");
     if (raw) {
@@ -52,7 +62,7 @@ function loadLocalBest(): LocalBest {
   } catch {
     /* ignore */
   }
-  return { bestMs: 9999, bestPlace: 99, bestRaceMs: 999999, races: 0, points: 0 };
+  return { ...EMPTY_LOCAL_BEST };
 }
 
 function saveLocalBest(b: LocalBest) {
@@ -117,8 +127,8 @@ export default function Home() {
   const [season, setSeason] = useState<SeasonBoard | null>(null);
   const [wins, setWins] = useState(0);
   const [activeOnChain, setActiveOnChain] = useState(false);
-  const [muted, setMutedUi] = useState(true);
-  const [localBest, setLocalBest] = useState<LocalBest>(loadLocalBest);
+  const [muted, setMutedUi] = useState(true); // default muted; preference loads post-mount
+  const [localBest, setLocalBest] = useState<LocalBest>(EMPTY_LOCAL_BEST);
   const [board, setBoard] = useState<LeaderboardEntry[]>([]);
   const [startsBoard, setStartsBoard] = useState<StartEntry[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);

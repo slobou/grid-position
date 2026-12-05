@@ -33,6 +33,7 @@ export function setMuted(v: boolean) {
 }
 
 export function loadMutePreference() {
+  if (typeof window === "undefined") return muted;
   try {
     const v = localStorage.getItem("f1-mute");
     muted = v === null ? false : v === "1";
