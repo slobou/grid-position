@@ -37,8 +37,8 @@ The leaderboard gets the **longest** TTL because it is shared, long-lived state 
 
 ## Contract (Testnet)
 
-- **ID:** `CAIUGVTI6PXRMI62YIFTN7XVN7AU2J25NC2CPLVXCNZNBBSO66DZBWYM`
-- Explorer: https://stellar.expert/explorer/testnet/contract/CAIUGVTI6PXRMI62YIFTN7XVN7AU2J25NC2CPLVXCNZNBBSO66DZBWYM
+- **ID:** `CCFUMFNVECMONXHDWNETXOZS73JEWXOD2GVMFUP5WG5ZXSL5MCNE4GGJ`
+- Explorer: https://stellar.expert/explorer/testnet/contract/CCFUMFNVECMONXHDWNETXOZS73JEWXOD2GVMFUP5WG5ZXSL5MCNE4GGJ
 - Methods: `start_race`, `abandon_race`, `submit_reaction`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `bump_leaderboard`
 
 `submit_reaction(ms)` derives rival times from the seed, ranks the grid, awards F1 points (25…1), writes season stats, and updates the global top-10 board (one entry per player, best valid reaction only).

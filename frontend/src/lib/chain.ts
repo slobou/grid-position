@@ -12,7 +12,7 @@ import {
 import { NETWORK_HINT, signTx } from "./wallet";
 
 export const CONTRACT_ID =
-  process.env.NEXT_PUBLIC_CONTRACT_ID || "CAIUGVTI6PXRMI62YIFTN7XVN7AU2J25NC2CPLVXCNZNBBSO66DZBWYM";
+  process.env.NEXT_PUBLIC_CONTRACT_ID || "CCFUMFNVECMONXHDWNETXOZS73JEWXOD2GVMFUP5WG5ZXSL5MCNE4GGJ";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
