@@ -12,12 +12,14 @@ import {
   readLeaderboard,
   readRace,
   readSeason,
+  readStartsLeaderboard,
   startRaceOnChain,
   submitRaceOnChain,
   txUrl,
   type LeaderboardEntry,
   type RaceResult,
   type SeasonBoard,
+  type StartEntry,
 } from "../lib/chain";
 import { buildRaceGrid } from "../lib/rank";
 import { TEAMS, rivalTeam, teamById } from "../lib/teams";
@@ -120,6 +122,7 @@ export default function Home() {
     points: 0,
   });
   const [board, setBoard] = useState<LeaderboardEntry[]>([]);
+  const [startsBoard, setStartsBoard] = useState<StartEntry[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);
 
   const [litCount, setLitCount] = useState(0);
@@ -142,7 +145,9 @@ export default function Home() {
   const refreshBoard = useCallback(async () => {
     setBoardLoading(true);
     try {
-      setBoard(await readLeaderboard());
+      const [races, starts] = await Promise.all([readLeaderboard(), readStartsLeaderboard()]);
+      setBoard(races);
+      setStartsBoard(starts);
     } finally {
       setBoardLoading(false);
     }
@@ -421,7 +426,7 @@ export default function Home() {
     setJumped(false);
     playLaunch();
     setMode("racing");
-    setStatus(`Lights out · ${ms} ms — drive ${2} laps.`);
+    setStatus(`Lights out · ${ms} ms — drive 3 laps.`);
   }, [lightsOut, mode]);
 
   useEffect(() => {
@@ -459,7 +464,7 @@ export default function Home() {
         <div className="brand">
           <span className="brand-kicker">Pura Vida Arcade · Stellar Testnet</span>
           <h1>F1 Lights Out</h1>
-          <p>Pick your team, nail the lights-out launch, then race two laps on a pixel circuit — reaction boosts the getaway; jumps cost you.</p>
+          <p>Pick your team, nail the lights-out launch, then race three laps on a top-down pixel circuit — reaction boosts the getaway; jumps cost you.</p>
         </div>
         <div className="wallet-row">
           <button
@@ -584,6 +589,58 @@ export default function Home() {
             </div>
 
             <h2 className="section-title" style={{ marginTop: 22 }}>
+              Fastest Starts
+            </h2>
+            <div className="tower board-tower" role="table" aria-label="Global fastest starts leaderboard">
+              <div className="tower-head board-head" role="row">
+                <span>Pos</span>
+                <span>Driver</span>
+                <span>React</span>
+                <span>Team</span>
+              </div>
+              {boardLoading && (
+                <div className="tower-row" style={{ ["--i" as string]: 0 }}>
+                  <span className="driver-meta" style={{ gridColumn: "1 / -1" }}>
+                    Loading board…
+                  </span>
+                </div>
+              )}
+              {!boardLoading && startsBoard.length === 0 && (
+                <div className="tower-row empty-board" style={{ ["--i" as string]: 0 }}>
+                  <span style={{ gridColumn: "1 / -1", color: "var(--muted)" }}>
+                    No valid starts on-chain yet — be the first lights-out hero.
+                  </span>
+                </div>
+              )}
+              {!boardLoading &&
+                startsBoard.map((e, i) => {
+                  const t = teamById(e.team);
+                  const you = !!address && e.player === address;
+                  return (
+                    <div
+                      key={`start-${e.player}-${e.reaction_ms}`}
+                      className={`tower-row board-row${you ? " you" : ""}`}
+                      style={{ ["--i" as string]: i }}
+                      role="row"
+                    >
+                      <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
+                        {i + 1}
+                      </span>
+                      <span className="driver">
+                        <span className="bar" style={{ ["--team" as string]: t.primary }} />
+                        <span className="driver-meta">
+                          <span className="code">{you ? "YOU" : shortAddr(e.player)}</span>
+                          <span className="team-name">{t.name}</span>
+                        </span>
+                      </span>
+                      <span className="react-time">{(e.reaction_ms / 1000).toFixed(3)}</span>
+                      <span>{t.short}</span>
+                    </div>
+                  );
+                })}
+            </div>
+
+            <h2 className="section-title" style={{ marginTop: 22 }}>
               Fastest Races
             </h2>
             <div className="tower board-tower" role="table" aria-label="Global fastest races leaderboard">
@@ -613,7 +670,7 @@ export default function Home() {
                   const you = !!address && e.player === address;
                   return (
                     <div
-                      key={`${e.player}-${e.race_ms}`}
+                      key={`race-${e.player}-${e.race_ms}`}
                       className={`tower-row board-row${you ? " you" : ""}`}
                       style={{ ["--i" as string]: i }}
                       role="row"

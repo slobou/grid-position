@@ -82,6 +82,16 @@ pub struct LeaderboardEntry {
     pub ledger: u32,
 }
 
+/// Fastest Starts board — best valid reaction + team (Santiago).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StartEntry {
+    pub player: Address,
+    pub reaction_ms: u32,
+    pub team: u32,
+    pub ledger: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -89,6 +99,7 @@ pub enum DataKey {
     Season(Address),
     GlobalWins,
     Leaderboard,
+    StartsBoard,
 }
 
 #[contracterror]
@@ -204,6 +215,7 @@ impl GridPosition {
                 place,
                 points,
             );
+            touch_starts_board(&env, &player, reaction_ms, race.team);
         }
 
         Ok(RaceResult {
@@ -248,9 +260,17 @@ impl GridPosition {
         board
     }
 
-    /// Cheap TTL bump for the shared leaderboard without changing entries.
+    /// Global fastest valid starts (ascending reaction_ms). Extends starts TTL.
+    pub fn starts_leaderboard(env: Env) -> Vec<StartEntry> {
+        let board = load_starts(&env);
+        bump_starts(&env);
+        board
+    }
+
+    /// Cheap TTL bump for both shared boards without changing entries.
     pub fn bump_leaderboard(env: Env) {
         bump_board(&env);
+        bump_starts(&env);
     }
 }
 
@@ -374,6 +394,76 @@ fn bump_board(env: &Env) {
     if persist.has(&key) {
         persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
     }
+}
+
+fn load_starts(env: &Env) -> Vec<StartEntry> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::StartsBoard)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn bump_starts(env: &Env) {
+    let persist = env.storage().persistent();
+    let key = DataKey::StartsBoard;
+    if persist.has(&key) {
+        persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
+    }
+}
+
+fn touch_starts_board(env: &Env, player: &Address, reaction_ms: u32, team: u32) {
+    let persist = env.storage().persistent();
+    let key = DataKey::StartsBoard;
+    let old = load_starts(env);
+
+    let mut filtered: Vec<StartEntry> = Vec::new(env);
+    let mut had_better = false;
+    for i in 0..old.len() {
+        let e = old.get(i).unwrap();
+        if e.player == *player {
+            if reaction_ms >= e.reaction_ms {
+                had_better = true;
+                filtered.push_back(e);
+            }
+        } else {
+            filtered.push_back(e);
+        }
+    }
+    if had_better {
+        persist.set(&key, &filtered);
+        persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
+        return;
+    }
+
+    let entry = StartEntry {
+        player: player.clone(),
+        reaction_ms,
+        team,
+        ledger: env.ledger().sequence(),
+    };
+
+    let mut next: Vec<StartEntry> = Vec::new(env);
+    let mut inserted = false;
+    for i in 0..filtered.len() {
+        let e = filtered.get(i).unwrap();
+        if !inserted && reaction_ms < e.reaction_ms {
+            next.push_back(entry.clone());
+            inserted = true;
+        }
+        next.push_back(e);
+    }
+    if !inserted {
+        next.push_back(entry);
+    }
+
+    let mut capped: Vec<StartEntry> = Vec::new(env);
+    let lim = LEADERBOARD_CAP.min(next.len());
+    for i in 0..lim {
+        capped.push_back(next.get(i).unwrap());
+    }
+
+    persist.set(&key, &capped);
+    persist.extend_ttl(&key, BOARD_TTL_THRESHOLD, BOARD_TTL_EXTEND_TO);
 }
 
 fn touch_leaderboard(

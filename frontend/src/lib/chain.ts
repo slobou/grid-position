@@ -11,8 +11,8 @@ import {
 } from "@stellar/stellar-sdk";
 import { NETWORK_HINT, signTx } from "./wallet";
 
-/** Race contract (submit_race). Hardcoded so a stale Vercel NEXT_PUBLIC_* cannot pin the lights-only ID. */
-export const CONTRACT_ID = "CCSV4BQ7653PSRM7CJSUT3FKY422ZUQC2BAFBFV7VCXCFO3NKNWCIBQF";
+/** Race + dual boards (starts + races). Hardcoded so stale Vercel NEXT_PUBLIC_* cannot pin an old ID. */
+export const CONTRACT_ID = "CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7";
 export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const friendbotUrl = (a: string) => `https://friendbot.stellar.org/?addr=${a}`;
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -54,6 +54,13 @@ export type LeaderboardEntry = {
   team: number;
   place: number;
   points: number;
+  ledger: number;
+};
+
+export type StartEntry = {
+  player: string;
+  reaction_ms: number;
+  team: number;
   ledger: number;
 };
 
@@ -252,6 +259,24 @@ export async function readLeaderboard(source = CONTRACT_ID): Promise<Leaderboard
         team: Number(r.team ?? 0),
         place: Number(r.place ?? 0),
         points: Number(r.points ?? 0),
+        ledger: Number(r.ledger ?? 0),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function readStartsLeaderboard(source = CONTRACT_ID): Promise<StartEntry[]> {
+  try {
+    const raw = (await simulate(contract().call("starts_leaderboard"), source)) as unknown[];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        player: String(r.player ?? ""),
+        reaction_ms: Number(r.reaction_ms ?? 0),
+        team: Number(r.team ?? 0),
         ledger: Number(r.ledger ?? 0),
       };
     });

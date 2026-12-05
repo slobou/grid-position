@@ -3,7 +3,7 @@
 **Live:** https://grid-position-six.vercel.app  
 **Repo:** https://github.com/slobou/grid-position  
 
-Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then drive two laps on a pixel circuit. Reaction time boosts your launch; race time ranks you against a seeded grid and fills the on-chain board.
+Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team, nail the five-light start, then drive three laps on a top-down pixel circuit (follow-cam + minimap). Reaction time boosts your launch; race time ranks you against a seeded grid and fills the on-chain board.
 
 ## How to play
 
@@ -12,9 +12,9 @@ Formula 1 for Oppia **Pura Vida Arcade** on Stellar Soroban Testnet. Pick a team
 3. **Start race** — on-chain `start_race(team)` stores seed + team with a short temporary TTL.
 4. Five red lights come on one by one, then a random hold, then **lights out**.
 5. Press **Space**, click, or tap as soon as the lights go out (live reaction timer).
-6. **Drive** with **WASD / arrow keys** for two laps. Stay on the racing line; grass slows you down. A good reaction gives a short launch boost; a jump start locks controls briefly.
+6. **Drive** with **WASD / arrow keys** for three laps (camera follows your car; minimap top-right). Stay on the racing line; grass slows you down. A good reaction gives a short launch boost; a jump start locks controls briefly.
 7. Results: place, reaction, race time, F1 points (25…1), and a transaction link.
-8. Check **Fastest Races** on the home page — global on-chain leaderboard (no wallet needed to view). Empty until someone finishes a real run through the UI.
+8. Check **Fastest Starts** (best reaction + team) and **Fastest Races** on the home page — both global on-chain boards (no wallet needed to view). Empty until someone finishes a real run through the UI.
 
 ### Jump starts & impossible times
 
@@ -38,11 +38,11 @@ The leaderboard gets the **longest** TTL because it is shared, long-lived state 
 
 ## Contract (Testnet)
 
-- **ID:** `CCSV4BQ7653PSRM7CJSUT3FKY422ZUQC2BAFBFV7VCXCFO3NKNWCIBQF`
-- Explorer: https://stellar.expert/explorer/testnet/contract/CCSV4BQ7653PSRM7CJSUT3FKY422ZUQC2BAFBFV7VCXCFO3NKNWCIBQF
-- Methods: `start_race`, `abandon_race`, `submit_race`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `bump_leaderboard`
+- **ID:** `CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7`
+- Explorer: https://stellar.expert/explorer/testnet/contract/CBOGIWJYREWCSJIGP6BYVEOH33S4B632IG3NB5YUPMNRXWMWKJ7WE6Z7
+- Methods: `start_race`, `abandon_race`, `submit_race`, `get_race`, `get_season`, `global_wins`, `leaderboard`, `starts_leaderboard`, `bump_leaderboard`
 
-`submit_race(reaction_ms, race_ms)` derives rival race times from the seed, ranks the grid by race time, awards F1 points, writes season stats (incl. best reaction + best race), and updates the global top-10 board (one entry per player, best valid race only).
+`submit_race(reaction_ms, race_ms)` ranks by race time, awards F1 points, writes season stats, updates **Fastest Races**, and updates **Fastest Starts** (best reaction + team). Jump starts are excluded from both boards.
 
 ## Tests
 
@@ -50,4 +50,4 @@ The leaderboard gets the **longest** TTL because it is shared, long-lived state 
 cargo test
 ```
 
-Covers ranking by race time, jump penalty, impossible reaction, bad race bounds, abandon, season TTL, leaderboard ordering, one entry per player, jump exclusion, and board cap (18 tests).
+Covers ranking by race time, jump penalty, impossible reaction, bad race bounds, abandon, season TTL, race + starts boards, one entry per player, jump exclusion, and board cap (20 tests).

@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { pixelCarDataUrl } from "@/lib/pixelCars";
+import { getPixelCar } from "@/lib/pixelCars";
 import { teamById } from "@/lib/teams";
 import {
+  CURB_W,
   LAPS,
   MAX_RACE_MS,
   MIN_RACE_MS,
@@ -12,7 +13,14 @@ import {
   TRACK_POINTS,
   VIEW_H,
   VIEW_W,
+  WORLD_H,
+  WORLD_W,
   mixSeed,
+  pathSvg,
+  projectPoint,
+  sampleAhead,
+  sampleAt,
+  surfaceAt,
   worldFromProgress,
 } from "@/lib/track";
 
@@ -34,103 +42,123 @@ type Props = {
 };
 
 type CarState = {
-  progress: number;
-  lateral: number;
+  x: number;
+  y: number;
+  angle: number;
   speed: number;
   team: number;
   ai: boolean;
+  /** Continuous lap progress (laps + fraction). */
+  raceDist: number;
+  lastProgress: number;
   finished: boolean;
   finishMs: number;
+  place: number;
 };
 
-const MAX_SPEED = 95;
-const ACCEL = 70;
-const BRAKE = 110;
-const DRAG = 18;
-const STEER = 55;
-const OFF_DRAG = 48;
+const MAX_SPEED = 260;
+const ACCEL = 200;
+const BRAKE = 340;
+const COAST_DRAG = 24;
+const GRASS_DRAG = 140;
+const CURB_DRAG = 48;
+const STEER_RATE = 3.1; // rad/s — snappy enough for hairpins
 const JUMP_LOCK_MS = 900;
-const LAUNCH_BOOST_MS = 1200;
+const LAUNCH_BOOST_MS = 1400;
+const CAM_LERP = 0.14;
 
-function pathD(pts: typeof TRACK_POINTS): string {
-  const closed = [...pts, pts[0]!];
-  return closed.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ") + " Z";
+function wrapDelta(a: number, b: number): number {
+  let d = a - b;
+  while (d > 0.5) d -= 1;
+  while (d < -0.5) d += 1;
+  return d;
 }
 
-function CarSprite({ teamId }: { teamId: number }) {
-  const [src, setSrc] = useState("");
-  useEffect(() => {
-    setSrc(pixelCarDataUrl(teamById(teamId), 2));
-  }, [teamId]);
-  if (!src) return null;
-  return <img src={src} alt="" width={32} height={12} style={{ imageRendering: "pixelated" }} />;
+function normAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function formatGap(ms: number): string {
+  if (ms <= 0) return "—";
+  if (ms < 1000) return `+${ms}ms`;
+  return `+${(ms / 1000).toFixed(2)}s`;
 }
 
 export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props) {
-  const seedBig = BigInt(seed);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const miniRef = useRef<HTMLCanvasElement>(null);
   const keys = useRef<Keys>({ up: false, down: false, left: false, right: false });
   const cars = useRef<CarState[]>([]);
+  const cam = useRef({ x: WORLD_W / 2, y: WORLD_H / 2 });
   const startedAt = useRef(0);
   const raf = useRef(0);
   const finishedRef = useRef(false);
   const offTrackMs = useRef(0);
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const [, setFrame] = useState(0);
+  const classShown = useRef(false);
+
   const [hud, setHud] = useState({
     lap: 1,
     speed: 0,
     place: 1,
     elapsed: 0,
+    gap: "—",
     locked: jumped,
+    surface: "asphalt",
   });
+  const [classification, setClassification] = useState<
+    { place: number; team: number; timeMs: number; you: boolean }[] | null
+  >(null);
 
   useEffect(() => {
+    const seedBig = BigInt(seed);
     const rivals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter((t) => t !== teamId).slice(0, 4);
-    const launch = jumped ? -0.002 : Math.max(0, (400 - reactionMs) / 120_000);
+    const startProg = 0.02;
+    const launchBias = jumped ? -0.004 : Math.max(0, (380 - reactionMs) / 90_000);
+
+    const spawn = (team: number, lateral: number, ai: boolean, bias: number): CarState => {
+      const w = worldFromProgress(startProg + bias, lateral);
+      return {
+        x: w.x,
+        y: w.y,
+        angle: w.angle,
+        speed: 0,
+        team,
+        ai,
+        raceDist: startProg + bias,
+        lastProgress: startProg + bias,
+        finished: false,
+        finishMs: 0,
+        place: 1,
+      };
+    };
+
     cars.current = [
-      {
-        progress: launch,
-        lateral: -10,
-        speed: 0,
-        team: teamId,
-        ai: false,
-        finished: false,
-        finishMs: 0,
-      },
-      ...rivals.map((t, i) => ({
-        progress: 0,
-        lateral: -6 + i * 5,
-        speed: 0,
-        team: t,
-        ai: true,
-        finished: false,
-        finishMs: 0,
-      })),
+      spawn(teamId, -14, false, launchBias),
+      ...rivals.map((t, i) => spawn(t, -8 + i * 8, true, -0.001 * i)),
     ];
+
+    const p0 = cars.current[0]!;
+    cam.current = { x: p0.x, y: p0.y };
     startedAt.current = performance.now();
     finishedRef.current = false;
+    classShown.current = false;
     offTrackMs.current = 0;
     keys.current = { up: false, down: false, left: false, right: false };
+    setClassification(null);
 
     const down = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if (k === "w" || k === "arrowup") {
-        keys.current.up = true;
+      if (["w", "arrowup", "s", "arrowdown", "a", "arrowleft", "d", "arrowright"].includes(k)) {
         e.preventDefault();
       }
-      if (k === "s" || k === "arrowdown") {
-        keys.current.down = true;
-        e.preventDefault();
-      }
-      if (k === "a" || k === "arrowleft") {
-        keys.current.left = true;
-        e.preventDefault();
-      }
-      if (k === "d" || k === "arrowright") {
-        keys.current.right = true;
-        e.preventDefault();
-      }
+      if (k === "w" || k === "arrowup") keys.current.up = true;
+      if (k === "s" || k === "arrowdown") keys.current.down = true;
+      if (k === "a" || k === "arrowleft") keys.current.left = true;
+      if (k === "d" || k === "arrowright") keys.current.right = true;
     };
     const up = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
@@ -143,10 +171,10 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
     window.addEventListener("keyup", up);
 
     let last = performance.now();
-    let hudTick = 0;
+    let hudAcc = 0;
 
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.04, (now - last) / 1000);
       last = now;
       const elapsed = now - startedAt.current;
       const lockLeft = jumped ? Math.max(0, JUMP_LOCK_MS - elapsed) : 0;
@@ -157,76 +185,138 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
         const c = list[i]!;
         if (c.finished) continue;
 
+        const proj = projectPoint(c.x, c.y);
+        const surf = surfaceAt(proj.dist);
+        const onGrass = surf === "grass";
+        const onCurb = surf === "curb";
+
+        // Progress / lap (handle wrap)
+        const dProg = wrapDelta(proj.progress, c.lastProgress);
+        if (dProg > -0.4) {
+          c.raceDist += dProg;
+        }
+        c.lastProgress = proj.progress;
+
         if (c.ai) {
-          const target = 52 + mixSeed(seedBig, 90 + i) * 28;
-          const steerBias = Math.sin(elapsed / 700 + i) * 4;
-          const err = steerBias - c.lateral;
-          c.lateral += Math.max(-STEER, Math.min(STEER, err * 2)) * dt;
-          if (c.speed < target) c.speed += ACCEL * 0.55 * dt;
-          else c.speed -= DRAG * dt;
-          c.speed = Math.max(20, Math.min(MAX_SPEED * 0.92, c.speed));
+          const look = sampleAhead(proj.progress, 100 + mixSeed(seedBig, 20 + i) * 50);
+          const linePull = sampleAt(proj.progress + 0.008);
+          const lane = mixSeed(seedBig, 50 + i) * 16 - 8;
+          const aimX = look.x * 0.65 + (linePull.x + linePull.nx * lane) * 0.35;
+          const aimY = look.y * 0.65 + (linePull.y + linePull.ny * lane) * 0.35;
+          const angErr = normAngle(Math.atan2(aimY - c.y, aimX - c.x) - c.angle);
+
+          const skill = 0.72 + mixSeed(seedBig, 70 + i) * 0.16;
+          const bend = Math.max(look.bend, sampleAhead(proj.progress, 160).bend);
+          const targetSpeed = MAX_SPEED * skill * (1 - bend * 0.62) * (onGrass ? 0.4 : 1);
+          if (c.speed < targetSpeed) c.speed += ACCEL * 0.7 * dt;
+          else c.speed -= BRAKE * 0.55 * dt;
+          c.angle += Math.max(-STEER_RATE, Math.min(STEER_RATE, angErr * 3.4)) * dt;
         } else if (lockLeft > 0) {
           c.speed = Math.max(0, c.speed - BRAKE * dt);
         } else {
-          if (keys.current.up) c.speed += ACCEL * (launchBoost ? 1.35 : 1) * dt;
+          // Stronger steer when crawling so you can recover from grass
+          const steerMul = 0.55 + Math.min(1, c.speed / 110) * 0.55;
+          if (keys.current.left) c.angle -= STEER_RATE * steerMul * dt;
+          if (keys.current.right) c.angle += STEER_RATE * steerMul * dt;
+          if (keys.current.up) {
+            const boost = launchBoost ? 1.35 : 1;
+            c.speed += ACCEL * boost * (onGrass ? 0.45 : 1) * dt;
+          }
           if (keys.current.down) c.speed -= BRAKE * dt;
-          if (keys.current.left) c.lateral -= STEER * dt;
-          if (keys.current.right) c.lateral += STEER * dt;
-          c.speed -= DRAG * dt;
+          if (onGrass) offTrackMs.current += dt * 1000;
         }
 
-        const half = TRACK_HALF_W - 6;
-        const off = Math.abs(c.lateral) > half;
-        if (off) {
-          c.speed -= OFF_DRAG * dt;
-          c.lateral = Math.sign(c.lateral) * Math.min(Math.abs(c.lateral), half + 8);
-          if (!c.ai) offTrackMs.current += dt * 1000;
-        } else {
-          c.lateral *= 1 - 0.4 * dt;
+        // Soft tow back toward the ribbon if deep in runoff (playability)
+        if (proj.dist > TRACK_HALF_W + 18) {
+          c.x -= proj.sample.nx * proj.lateral * 1.8 * dt;
+          c.y -= proj.sample.ny * proj.lateral * 1.8 * dt;
         }
-        c.speed = Math.max(0, Math.min(MAX_SPEED, c.speed));
-        c.progress += (c.speed * dt) / TRACK_LENGTH;
 
-        if (c.progress >= LAPS) {
-          c.progress = LAPS;
+        // Grip: turning bleeds speed slightly (arcade but grippy)
+        const turnTax = c.ai ? 0 : keys.current.left || keys.current.right ? 14 : 0;
+        c.speed -= (COAST_DRAG + turnTax) * dt;
+        if (onCurb) c.speed -= CURB_DRAG * dt;
+        if (onGrass) c.speed -= GRASS_DRAG * dt;
+        c.speed = Math.max(0, Math.min(MAX_SPEED * (onGrass ? 0.5 : 1), c.speed));
+
+        c.x += Math.cos(c.angle) * c.speed * dt;
+        c.y += Math.sin(c.angle) * c.speed * dt;
+
+        // Soft world clamp
+        c.x = Math.max(40, Math.min(WORLD_W - 40, c.x));
+        c.y = Math.max(40, Math.min(WORLD_H - 40, c.y));
+
+        if (c.raceDist >= LAPS) {
+          c.raceDist = LAPS;
           c.finished = true;
           c.finishMs = Math.floor(elapsed);
           c.speed = 0;
         }
       }
 
-      const player = list[0]!;
+      // Places by raceDist (or finish time)
       const order = [...list].sort((a, b) => {
         if (a.finished && b.finished) return a.finishMs - b.finishMs;
         if (a.finished) return -1;
         if (b.finished) return 1;
-        return b.progress - a.progress;
+        return b.raceDist - a.raceDist;
       });
-      const place = order.findIndex((c) => !c.ai) + 1;
+      order.forEach((c, idx) => {
+        c.place = idx + 1;
+      });
 
-      hudTick += dt;
-      if (hudTick > 0.08) {
-        hudTick = 0;
+      const player = list[0]!;
+      const place = player.place;
+
+      // Gap to car ahead (estimate from raceDist delta * rough pace)
+      let gapStr = "LEADER";
+      if (place > 1) {
+        const ahead = order[place - 2]!;
+        const dDist = (ahead.raceDist - player.raceDist) * TRACK_LENGTH;
+        const pace = Math.max(80, player.speed);
+        gapStr = formatGap(Math.floor((dDist / pace) * 1000));
+      }
+
+      // Camera follow
+      cam.current.x += (player.x - cam.current.x) * CAM_LERP;
+      cam.current.y += (player.y - cam.current.y) * CAM_LERP;
+
+      hudAcc += dt;
+      if (hudAcc > 0.08) {
+        hudAcc = 0;
+        const proj = projectPoint(player.x, player.y);
         setHud({
-          lap: Math.min(LAPS, Math.floor(player.progress) + 1),
+          lap: Math.min(LAPS, Math.floor(player.raceDist) + 1),
           speed: Math.round(player.speed),
           place,
           elapsed: Math.floor(elapsed),
+          gap: gapStr,
           locked: lockLeft > 0,
+          surface: surfaceAt(proj.dist),
         });
-        setFrame((n) => n + 1);
       }
+
+      draw();
 
       if (player.finished && !finishedRef.current) {
         finishedRef.current = true;
-        // Contract applies jump penalty — submit raw finish time clamped to bounds.
         const raceMs = Math.max(MIN_RACE_MS, Math.min(MAX_RACE_MS, player.finishMs));
-        onFinishRef.current({
-          raceMs,
-          place,
-          lap: LAPS,
-          offTrackMs: Math.floor(offTrackMs.current),
-        });
+        const table = order.map((c) => ({
+          place: c.place,
+          team: c.team,
+          timeMs: c.finished ? c.finishMs : Math.floor(elapsed),
+          you: !c.ai,
+        }));
+        setClassification(table);
+        classShown.current = true;
+        window.setTimeout(() => {
+          onFinishRef.current({
+            raceMs,
+            place,
+            lap: LAPS,
+            offTrackMs: Math.floor(offTrackMs.current),
+          });
+        }, 2200);
         return;
       }
 
@@ -235,7 +325,7 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
         onFinishRef.current({
           raceMs: MAX_RACE_MS,
           place,
-          lap: Math.min(LAPS, Math.floor(player.progress) + 1),
+          lap: Math.min(LAPS, Math.floor(player.raceDist) + 1),
           offTrackMs: Math.floor(offTrackMs.current),
         });
         return;
@@ -243,17 +333,180 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
 
       raf.current = requestAnimationFrame(tick);
     };
+
+    const drawTrack = (ctx: CanvasRenderingContext2D) => {
+      // Grass fill
+      ctx.fillStyle = "#1a3d2a";
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      // Checker grass texture
+      ctx.fillStyle = "#164032";
+      for (let y = 0; y < WORLD_H; y += 32) {
+        for (let x = 0; x < WORLD_W; x += 32) {
+          if (((x + y) / 32) % 2 === 0) ctx.fillRect(x, y, 16, 16);
+        }
+      }
+
+      const d = pathSvg(TRACK_POINTS);
+      const path = new Path2D(d);
+
+      // Runoff
+      ctx.strokeStyle = "#3d5c2e";
+      ctx.lineWidth = (TRACK_HALF_W + CURB_W + 22) * 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.stroke(path);
+
+      // Curbs (red/white dash illusion via two strokes)
+      ctx.strokeStyle = "#e10600";
+      ctx.lineWidth = (TRACK_HALF_W + CURB_W) * 2;
+      ctx.stroke(path);
+      ctx.save();
+      ctx.setLineDash([18, 18]);
+      ctx.strokeStyle = "#f2f4f7";
+      ctx.lineWidth = (TRACK_HALF_W + CURB_W) * 2;
+      ctx.stroke(path);
+      ctx.restore();
+
+      // Asphalt
+      ctx.strokeStyle = "#2a2e36";
+      ctx.lineWidth = TRACK_HALF_W * 2;
+      ctx.stroke(path);
+
+      // Center dashed
+      ctx.save();
+      ctx.setLineDash([14, 16]);
+      ctx.strokeStyle = "rgba(200,204,212,0.35)";
+      ctx.lineWidth = 2;
+      ctx.stroke(path);
+      ctx.restore();
+
+      // Start/finish
+      const sf = sampleAt(0);
+      ctx.save();
+      ctx.translate(sf.x, sf.y);
+      ctx.rotate(Math.atan2(sf.ty, sf.tx));
+      for (let i = -4; i < 4; i++) {
+        for (let j = 0; j < 2; j++) {
+          ctx.fillStyle = (i + j) % 2 === 0 ? "#fff" : "#111";
+          ctx.fillRect(j * 10 - 4, i * 12, 10, 12);
+        }
+      }
+      ctx.restore();
+    };
+
+    const draw = () => {
+      const canvas = canvasRef.current;
+      const mini = miniRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const scale = window.devicePixelRatio || 1;
+      if (canvas.width !== VIEW_W * scale) {
+        canvas.width = VIEW_W * scale;
+        canvas.height = VIEW_H * scale;
+        canvas.style.width = `${VIEW_W}px`;
+        canvas.style.height = `${VIEW_H}px`;
+      }
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+
+      const cx = cam.current.x;
+      const cy = cam.current.y;
+      ctx.save();
+      ctx.translate(VIEW_W / 2 - cx, VIEW_H / 2 - cy);
+      drawTrack(ctx);
+
+      for (const c of cars.current) {
+        const team = teamById(c.team);
+        const sprite = getPixelCar(team, 2);
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.rotate(c.angle + Math.PI / 2);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+        if (!c.ai) {
+          ctx.fillStyle = "#fff";
+          ctx.beginPath();
+          ctx.arc(0, sprite.height / 2 + 6, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // Minimap
+      if (mini) {
+        const mctx = mini.getContext("2d");
+        if (mctx) {
+          const mw = 160;
+          const mh = 110;
+          const mscale = Math.min(mw / WORLD_W, mh / WORLD_H) * 0.92;
+          mini.width = mw * scale;
+          mini.height = mh * scale;
+          mini.style.width = `${mw}px`;
+          mini.style.height = `${mh}px`;
+          mctx.setTransform(scale, 0, 0, scale, 0, 0);
+          mctx.fillStyle = "rgba(8,10,14,0.82)";
+          mctx.fillRect(0, 0, mw, mh);
+          mctx.save();
+          mctx.translate(mw / 2, mh / 2);
+          mctx.scale(mscale, mscale);
+          mctx.translate(-WORLD_W / 2, -WORLD_H / 2);
+          mctx.strokeStyle = "#4a5568";
+          mctx.lineWidth = TRACK_HALF_W * 2;
+          mctx.lineJoin = "round";
+          mctx.stroke(new Path2D(pathSvg()));
+          mctx.strokeStyle = "#c8ccd4";
+          mctx.lineWidth = 8;
+          mctx.stroke(new Path2D(pathSvg()));
+          for (const c of cars.current) {
+            mctx.fillStyle = c.ai ? teamById(c.team).primary : "#fff";
+            mctx.beginPath();
+            mctx.arc(c.x, c.y, c.ai ? 14 : 18, 0, Math.PI * 2);
+            mctx.fill();
+          }
+          mctx.restore();
+          mctx.strokeStyle = "rgba(225,6,0,0.7)";
+          mctx.lineWidth = 2;
+          mctx.strokeRect(1, 1, mw - 2, mh - 2);
+        }
+      }
+    };
+
+    // Playtest hook — read pose / nudge keys from automation
+    (window as unknown as { __gridRace?: unknown }).__gridRace = {
+      player: () => {
+        const c = cars.current[0];
+        if (!c) return null;
+        const proj = projectPoint(c.x, c.y);
+        return {
+          x: c.x,
+          y: c.y,
+          angle: c.angle,
+          speed: c.speed,
+          raceDist: c.raceDist,
+          place: c.place,
+          progress: proj.progress,
+        };
+      },
+      setKeys: (k: Partial<Keys>) => {
+        Object.assign(keys.current, k);
+      },
+    };
+
     raf.current = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(raf.current);
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
+      delete (window as unknown as { __gridRace?: unknown }).__gridRace;
     };
-  }, [jumped, reactionMs, seed, seedBig, teamId]);
+  }, [jumped, reactionMs, seed, teamId]);
 
   return (
-    <div className="race-stage">
+    <div className="race-stage" style={{ position: "relative" }}>
       <div className="race-hud">
         <div className="stat">
           <div className="label">Lap</div>
@@ -264,6 +517,12 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
         <div className="stat">
           <div className="label">Pos</div>
           <div className="value">P{hud.place}</div>
+        </div>
+        <div className="stat">
+          <div className="label">Gap</div>
+          <div className="value" style={{ fontSize: 16 }}>
+            {hud.gap}
+          </div>
         </div>
         <div className="stat">
           <div className="label">Speed</div>
@@ -279,73 +538,77 @@ export function RaceDrive({ teamId, seed, reactionMs, jumped, onFinish }: Props)
           Jump-start lock — wait for controls
         </p>
       ) : (
-        <p className="controls-hint">WASD / arrows — hold racing line · {LAPS} laps</p>
+        <p className="controls-hint">
+          WASD / arrows · asphalt grips, grass kills speed · {LAPS} laps
+          {hud.surface === "grass" ? " · OFF TRACK" : hud.surface === "curb" ? " · curbs" : ""}
+        </p>
       )}
 
-      <svg
-        className="race-canvas"
-        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        role="img"
-        aria-label="Pixel grand prix circuit"
-        style={{ width: "100%", height: "auto", marginTop: 8, borderRadius: 8, background: "#1a3d2a" }}
-      >
-        <defs>
-          <pattern id="grass" width="16" height="16" patternUnits="userSpaceOnUse">
-            <rect width="16" height="16" fill="#1a3d2a" />
-            <rect width="8" height="8" fill="#164032" />
-            <rect x="8" y="8" width="8" height="8" fill="#164032" />
-          </pattern>
-        </defs>
-        <rect width={VIEW_W} height={VIEW_H} fill="url(#grass)" />
-        <path
-          d={pathD(TRACK_POINTS)}
-          fill="none"
-          stroke="#2a2e36"
-          strokeWidth={TRACK_HALF_W * 2}
-          strokeLinejoin="round"
-          strokeLinecap="round"
+      <div style={{ position: "relative", marginTop: 8 }}>
+        <canvas
+          ref={canvasRef}
+          width={VIEW_W}
+          height={VIEW_H}
+          role="img"
+          aria-label="Top-down circuit race"
+          style={{
+            width: "100%",
+            maxWidth: VIEW_W,
+            height: "auto",
+            borderRadius: 8,
+            background: "#1a3d2a",
+            display: "block",
+          }}
         />
-        <path
-          d={pathD(TRACK_POINTS)}
-          fill="none"
-          stroke="#e10600"
-          strokeWidth={5}
-          strokeDasharray="12 10"
-          strokeLinejoin="round"
-          opacity={0.85}
+        <canvas
+          ref={miniRef}
+          width={160}
+          height={110}
+          aria-label="Minimap"
+          style={{
+            position: "absolute",
+            right: 10,
+            top: 10,
+            borderRadius: 6,
+            pointerEvents: "none",
+          }}
         />
-        <path
-          d={pathD(TRACK_POINTS)}
-          fill="none"
-          stroke="#c8ccd4"
-          strokeWidth={1.5}
-          strokeDasharray="6 10"
-          strokeLinejoin="round"
-          opacity={0.35}
-        />
-        <rect x={92} y={160} width={16} height={40} fill="#fff" opacity={0.85} />
-        <rect x={92} y={160} width={8} height={8} fill="#111" />
-        <rect x={100} y={168} width={8} height={8} fill="#111" />
-        <rect x={92} y={176} width={8} height={8} fill="#111" />
-        <rect x={100} y={184} width={8} height={8} fill="#111" />
-        <rect x={92} y={192} width={8} height={8} fill="#111" />
+      </div>
 
-        {cars.current.map((c, i) => {
-          const prog = c.finished ? 0.999 : c.progress;
-          const w = worldFromProgress(prog, c.lateral);
-          const deg = (w.angle * 180) / Math.PI + 90;
-          return (
-            <g key={i} transform={`translate(${w.x}, ${w.y}) rotate(${deg})`}>
-              <foreignObject x={-16} y={-8} width={32} height={16}>
-                <div style={{ display: "flex", justifyContent: "center" }}>
-                  <CarSprite teamId={c.team} />
+      {classification && (
+        <div className="panel" style={{ marginTop: 12 }} role="dialog" aria-label="Race classification">
+          <div className="banner">Classification</div>
+          <div className="tower" style={{ marginTop: 10 }}>
+            <div className="tower-head" role="row">
+              <span>Pos</span>
+              <span>Driver</span>
+              <span>Time</span>
+              <span></span>
+              <span></span>
+            </div>
+            {classification.map((row) => {
+              const t = teamById(row.team);
+              return (
+                <div key={row.place} className={`tower-row${row.you ? " you" : ""}`} role="row">
+                  <span className="pos-badge" style={{ ["--team" as string]: t.primary }}>
+                    {row.place}
+                  </span>
+                  <span className="driver">
+                    <span className="bar" style={{ ["--team" as string]: t.primary }} />
+                    <span className="driver-meta">
+                      <span className="code">{row.you ? "YOU" : t.short}</span>
+                      <span className="team-name">{t.name}</span>
+                    </span>
+                  </span>
+                  <span>{(row.timeMs / 1000).toFixed(2)}s</span>
+                  <span></span>
+                  <span></span>
                 </div>
-              </foreignObject>
-              {!c.ai && <circle cx={0} cy={12} r={2.5} fill="#fff" opacity={0.95} />}
-            </g>
-          );
-        })}
-      </svg>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

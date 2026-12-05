@@ -229,5 +229,41 @@ fn bump_leaderboard_extends_ttl() {
     client.bump_leaderboard();
     assert!(env.as_contract(&client.address, || {
         env.storage().persistent().has(&DataKey::Leaderboard)
+            && env.storage().persistent().has(&DataKey::StartsBoard)
     }));
+}
+
+#[test]
+fn starts_leaderboard_orders_by_reaction() {
+    let (env, _, client) = setup();
+    let a = Address::generate(&env);
+    let b = Address::generate(&env);
+    let c = Address::generate(&env);
+    client.start_race(&a, &0);
+    client.submit_race(&a, &300u32, &(MIN_RACE_MS + 20_000));
+    client.start_race(&b, &1);
+    client.submit_race(&b, &150u32, &(MIN_RACE_MS + 25_000));
+    client.start_race(&c, &2);
+    client.submit_race(&c, &220u32, &(MIN_RACE_MS + 18_000));
+    let starts = client.starts_leaderboard();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts.get(0).unwrap().reaction_ms, 150);
+    assert_eq!(starts.get(0).unwrap().team, 1);
+    assert_eq!(starts.get(1).unwrap().reaction_ms, 220);
+    assert_eq!(starts.get(2).unwrap().reaction_ms, 300);
+}
+
+#[test]
+fn starts_board_keeps_best_reaction_per_player() {
+    let (_env, player, client) = setup();
+    client.start_race(&player, &3);
+    client.submit_race(&player, &280u32, &(MIN_RACE_MS + 15_000));
+    client.start_race(&player, &5);
+    client.submit_race(&player, &190u32, &(MIN_RACE_MS + 20_000));
+    client.start_race(&player, &5);
+    client.submit_race(&player, &250u32, &(MIN_RACE_MS + 10_000));
+    let starts = client.starts_leaderboard();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts.get(0).unwrap().reaction_ms, 190);
+    assert_eq!(starts.get(0).unwrap().team, 5);
 }
