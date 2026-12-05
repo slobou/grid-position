@@ -268,6 +268,36 @@ export default function Home() {
       setReactionMs(react);
       setRaceMs(finish.raceMs);
       setBusy(true);
+
+      if (finish.dnf) {
+        if (!practice && address) {
+          try {
+            setStatus("Retiring — abandoning on-chain race…");
+            await abandonRaceOnChain(address);
+            setActiveOnChain(false);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Abandon failed.");
+          }
+        }
+        setResult({
+          place: finish.place,
+          points: 0,
+          reaction_ms: react,
+          race_ms: finish.raceMs,
+          jumped: wasJump,
+          status: "Finished",
+        });
+        setLocalBest((prev) => {
+          const next = { ...prev, races: prev.races + 1 };
+          saveLocalBest(next);
+          return next;
+        });
+        setMode("results");
+        setStatus("Retired — DNF.");
+        setBusy(false);
+        return;
+      }
+
       let final: RaceResult = {
         place: finish.place,
         points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1][finish.place - 1] ?? 0,
@@ -620,7 +650,9 @@ export default function Home() {
           transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className="banner">
-            {result.jumped ? (
+            {result.points === 0 && status.includes("DNF") ? (
+              "DNF — retired"
+            ) : result.jumped ? (
               "Jump start — penalty applied"
             ) : (
               <>
