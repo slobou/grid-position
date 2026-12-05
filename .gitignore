@@ -10,3 +10,5 @@ frontend/.next
 frontend/out
 .cursor/mcp.json
 frontend/tsconfig.tsbuildinfo
+
+frontend/undefined/
